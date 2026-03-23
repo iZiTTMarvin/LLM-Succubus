@@ -1,0 +1,173 @@
+import { useChatStore } from '@/stores/chatStore';
+
+// API基础URL
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+
+/**
+ * 获取认证header
+ */
+function getAuthHeaders(): HeadersInit {
+  const store = useChatStore.getState();
+  const token = store.token;
+  return token 
+    ? { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' }
+    : { 'Content-Type': 'application/json' };
+}
+
+/**
+ * 发送流式聊天消息
+ * @param message 用户消息
+ * @param modelId 模型ID
+ * @param conversationId 对话ID（可选）
+ * @param attachments 附件（可选）
+ * @param onChunk 接收数据块的回调
+ * @param signal AbortController signal
+ */
+export async function streamChat(
+  message: string,
+  modelId: string,
+  conversationId: string | null,
+  attachments: Array<{ type: string; name: string; data_b64: string }> | undefined,
+  onChunk: (content: string) => void,
+  signal: AbortSignal
+): Promise<string | null> {
+  const store = useChatStore.getState();
+  const token = store.token;
+  
+  if (!token) {
+    throw new Error('未登录');
+  }
+
+  const response = await fetch(`${API_BASE}/api/chat`, {
+    method: 'POST',
+    headers: {
+      'Authorization': `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      message,
+      model_id: modelId,
+      conversation_id: conversationId,
+      attachments: attachments || [],
+    }),
+    signal,
+  });
+
+  if (!response.ok) {
+    if (response.status === 401) {
+      store.logout();
+      throw new Error('登录已过期，请重新登录');
+    }
+    throw new Error(`请求失败: ${response.status}`);
+  }
+
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  let result = '';
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+
+    const chunk = decoder.decode(value);
+    const lines = chunk.split('\n');
+    
+    for (const line of lines) {
+      if (line.startsWith('data: ')) {
+        const data = line.slice(6);
+        if (data === '[DONE]') {
+          return result;
+        }
+        if (data.startsWith('[ERROR]')) {
+          throw new Error(data.slice(7));
+        }
+        onChunk(data);
+        result += data;
+      }
+    }
+  }
+
+  return result;
+}
+
+/**
+ * 获取模型列表
+ */
+export async function fetchModels(): Promise<any[]> {
+  const store = useChatStore.getState();
+  if (!store.token) return [];
+  
+  const res = await fetch(`${API_BASE}/api/models`, {
+    headers: { 'Authorization': `Bearer ${store.token}` },
+  });
+  
+  if (!res.ok) throw new Error('获取模型列表失败');
+  return res.json();
+}
+
+/**
+ * 获取对话列表
+ */
+export async function fetchConversations(): Promise<any[]> {
+  const store = useChatStore.getState();
+  if (!store.token) return [];
+  
+  const res = await fetch(`${API_BASE}/api/conversations`, {
+    headers: { 'Authorization': `Bearer ${store.token}` },
+  });
+  
+  if (!res.ok) throw new Error('获取对话列表失败');
+  return res.json();
+}
+
+/**
+ * 获取对话消息
+ */
+export async function fetchMessages(conversationId: string): Promise<any[]> {
+  const store = useChatStore.getState();
+  if (!store.token) return [];
+  
+  const res = await fetch(`${API_BASE}/api/conversations/${conversationId}/messages`, {
+    headers: { 'Authorization': `Bearer ${store.token}` },
+  });
+  
+  if (!res.ok) throw new Error('获取消息失败');
+  return res.json();
+}
+
+/**
+ * 创建新对话
+ */
+export async function createConversation(modelId?: string): Promise<any> {
+  const store = useChatStore.getState();
+  if (!store.token) throw new Error('未登录');
+  
+  const res = await fetch(`${API_BASE}/api/conversations`, {
+    method: 'POST',
+    headers: { 
+      'Authorization': `Bearer ${store.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ model_id: modelId || store.selectedModelId }),
+  });
+  
+  if (!res.ok) throw new Error('创建对话失败');
+  return res.json();
+}
+
+/**
+ * 删除对话
+ */
+export async function deleteConversation(conversationId: string): Promise<void> {
+  const store = useChatStore.getState();
+  if (!store.token) throw new Error('未登录');
+  
+  const res = await fetch(`${API_BASE}/api/conversations/${conversationId}`, {
+    method: 'DELETE',
+    headers: { 'Authorization': `Bearer ${store.token}` },
+  });
+  
+  if (!res.ok) throw new Error('删除对话失败');
+}
+
+export { API_BASE };

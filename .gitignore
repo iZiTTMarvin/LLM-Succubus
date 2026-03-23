@@ -1,0 +1,174 @@
+# ===========================================
+# Chat Marvin - 项目 Git Ignore 配置
+# ===========================================
+
+# ========== 操作系统相关 ==========
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Windows
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+ehthumbs_model.db
+[Dd]esktop.ini
+
+# Linux
+~
+.fuse_hidden*
+.Directory
+.Trash-*
+.Trash-*
+
+# ========== IDE / 编辑器 ==========
+# VS Code
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+
+# JetBrains (IntelliJ, PyCharm, WebStorm, etc.)
+.idea/
+*.iml
+*.ipr
+*.iws
+.atlassian*
+*.sublime-*
+
+# Cursor
+.cursor/
+cursor-helper/
+
+# OpenCode
+.opencode/
+
+# Windsurf
+.windsurf/
+
+# Spec Workflow
+.spec-workflow/
+
+# Claude
+.claude/
+
+# Playwright
+.playwright-mcp/
+
+# OpenSpec
+openspec/
+
+*.bak
+
+# ========== 前端 (Frontend) ==========
+# Dependencies
+frontend/node_modules/
+frontend/package-lock.json
+frontend/yarn.lock
+frontend/pnpm-lock.yaml
+
+# Next.js build output
+frontend/.next/
+frontend/out/
+frontend/build/
+
+# Next.js dev cache
+frontend/.turbo/
+
+# Environment variables (包含敏感信息)
+frontend/.env
+frontend/.env.local
+frontend/.env.development.local
+frontend/.env.test.local
+frontend/.env.production.local
+frontend/.env.production
+frontend/.env*.local
+
+# Debug logs
+frontend/npm-debug.log*
+frontend/yarn-debug.log*
+frontend/yarn-error.log*
+frontend/pnpm-debug.log*
+
+# Vite (如果使用)
+# frontend/dist/
+
+# TypeScript cache
+frontend/*.tsbuildinfo
+
+# ========== 后端 (Backend) ==========
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtual environments
+venv/
+ENV/
+env/
+.venv/
+
+# Environment variables (包含敏感信息)
+backend/.env
+.env
+*.env.local
+
+# Database files
+*.db
+*.sqlite
+*.sqlite3
+chat_marvin.db
+
+# pytest
+.pytest_cache/
+.coverage
+htmlcov/
+*.cover
+
+# ========== 通用 ==========
+# Logs
+*.log
+logs/
+
+# Temporary files
+*.tmp
+*.temp
+*.swp
+*.swo
+*~
+
+# OpenCode / Spec Workflow
+.openspec/
+.agignore
+
+# Backup files
+*.bak
+
+# ===========================================
+# 保留以下文件（不要忽略）
+# ===========================================
+# !.gitignore
+# !.env.example
+# !package.json
+# !requirements.txt
+
