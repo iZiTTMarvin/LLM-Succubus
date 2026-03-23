@@ -15,12 +15,24 @@ function getAuthHeaders(): HeadersInit {
 }
 
 /**
- * 发送流式聊天消息
+ * 流式聊天回调选项
+ */
+export interface StreamChatCallbacks {
+  /** 接收正式回答数据块的回调 */
+  onChunk: (content: string) => void;
+  /** 思考阶段开始回调（可选） */
+  onThinkingStart?: () => void;
+  /** 思考阶段结束回调（可选） */
+  onThinkingEnd?: () => void;
+}
+
+/**
+ * 发送流式聊天消息，支持思考阶段标记解析
  * @param message 用户消息
  * @param modelId 模型ID
  * @param conversationId 对话ID（可选）
  * @param attachments 附件（可选）
- * @param onChunk 接收数据块的回调
+ * @param callbacks 回调函数集合（onChunk, onThinkingStart, onThinkingEnd）
  * @param signal AbortController signal
  */
 export async function streamChat(
@@ -28,9 +40,14 @@ export async function streamChat(
   modelId: string,
   conversationId: string | null,
   attachments: Array<{ type: string; name: string; data_b64: string }> | undefined,
-  onChunk: (content: string) => void,
+  callbacks: StreamChatCallbacks | ((content: string) => void),
   signal: AbortSignal
 ): Promise<string | null> {
+  // 兼容旧的单回调形式
+  const cb: StreamChatCallbacks = typeof callbacks === 'function'
+    ? { onChunk: callbacks }
+    : callbacks;
+
   const store = useChatStore.getState();
   const token = store.token;
   
@@ -78,10 +95,18 @@ export async function streamChat(
         if (data === '[DONE]') {
           return result;
         }
+        if (data === '[THINKING_START]') {
+          cb.onThinkingStart?.();
+          continue;
+        }
+        if (data === '[THINKING_END]') {
+          cb.onThinkingEnd?.();
+          continue;
+        }
         if (data.startsWith('[ERROR]')) {
           throw new Error(data.slice(7));
         }
-        onChunk(data);
+        cb.onChunk(data);
         result += data;
       }
     }

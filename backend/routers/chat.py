@@ -115,13 +115,20 @@ async def chat(request: ChatRequest, current_user: dict = Depends(get_current_us
     for row in history:
         llm_messages.append({"role": row[0], "content": row[1]})
     
-    # 6. Stream response as SSE
+    # 6. Stream response as SSE（含思考阶段标记）
     async def generate():
         try:
+            # 发送思考阶段开始标记
+            yield "data: [THINKING_START]\n\n"
+            first_chunk = True
             async for chunk in llm_service.stream_chat(
                 model["provider"], model["api_key"], model["api_url"],
                 model["model_id"], llm_messages
             ):
+                # 第一个正式内容块到达时，结束思考阶段
+                if first_chunk:
+                    yield "data: [THINKING_END]\n\n"
+                    first_chunk = False
                 yield chunk
         except Exception as e:
             yield f"data: [ERROR] {str(e)}\n\n"

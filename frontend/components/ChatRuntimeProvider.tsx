@@ -132,16 +132,24 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
           store.selectedModelId,
           convId,
           attachments.length > 0 ? attachments : undefined,
-          (chunk) => {
-            fullContent += chunk;
-            // 实时更新助手消息内容
-            useChatStore.setState((state) => ({
-              messages: state.messages.map((msg) =>
-                msg.id === assistantMessageId
-                  ? { ...msg, content: fullContent }
-                  : msg
-              ),
-            }));
+          {
+            onChunk: (chunk) => {
+              fullContent += chunk;
+              // 实时更新助手消息内容
+              useChatStore.setState((state) => ({
+                messages: state.messages.map((msg) =>
+                  msg.id === assistantMessageId
+                    ? { ...msg, content: fullContent }
+                    : msg
+                ),
+              }));
+            },
+            onThinkingStart: () => {
+              useChatStore.getState().setIsThinking(true);
+            },
+            onThinkingEnd: () => {
+              useChatStore.getState().setIsThinking(false);
+            },
           },
           abortControllerRef.current.signal
         );
@@ -150,6 +158,7 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
           toast.error(error.message || "聊天请求失败，请重试");
         }
       } finally {
+        useChatStore.getState().setIsThinking(false);
         useChatStore.getState().setIsStreaming(false);
       }
     },
@@ -211,15 +220,23 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
           store.selectedModelId,
           store.currentConversationId,
           undefined,
-          (chunk) => {
-            fullContent += chunk;
-            useChatStore.setState((state) => ({
-              messages: state.messages.map((msg) =>
-                msg.id === assistantMessageId
-                  ? { ...msg, content: fullContent }
-                  : msg
-              ),
-            }));
+          {
+            onChunk: (chunk) => {
+              fullContent += chunk;
+              useChatStore.setState((state) => ({
+                messages: state.messages.map((msg) =>
+                  msg.id === assistantMessageId
+                    ? { ...msg, content: fullContent }
+                    : msg
+                ),
+              }));
+            },
+            onThinkingStart: () => {
+              useChatStore.getState().setIsThinking(true);
+            },
+            onThinkingEnd: () => {
+              useChatStore.getState().setIsThinking(false);
+            },
           },
           abortControllerRef.current.signal
         );
@@ -228,6 +245,7 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
           toast.error(error.message || "重新生成失败");
         }
       } finally {
+        useChatStore.getState().setIsThinking(false);
         useChatStore.getState().setIsStreaming(false);
       }
     },

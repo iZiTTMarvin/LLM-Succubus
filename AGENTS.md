@@ -49,9 +49,11 @@ LLM聊天平台/
 │   │   │   ├── AppLayout.tsx    # 主布局（Sidebar + TopNav + Thread）
 │   │   │   ├── Sidebar.tsx      # 侧边栏（对话列表、搜索、新建、管理入口）
 │   │   │   └── TopNav.tsx       # 顶部导航（模型选择、主题切换）
-│   │   ├── ChatRuntimeProvider.tsx  # assistant-ui ↔ Zustand 桥接层（含附件提取）
+│   │   ├── ChatRuntimeProvider.tsx  # assistant-ui ↔ Zustand 桥接层（含附件提取 + 思考状态）
+│   │   ├── ThinkingBlock.tsx    # 思考块（呼吸动画 + 计时 + 折叠）
+│   │   ├── WelcomeTypewriter.tsx # 打字机欢迎语（随机文案 + 逐字动画）
 │   │   ├── TypingIndicator.tsx  # 打字指示器（三圆点 bounce 动画）
-│   │   ├── thread.tsx           # 聊天线程（消息列表、Composer、ActionBar、TypingIndicator）
+│   │   ├── thread.tsx           # 聊天线程（ThinkingBlock + WelcomeTypewriter + 消息列表）
 │   │   ├── attachment.tsx       # 附件 UI（预览、上传、删除）
 │   │   ├── markdown-text.tsx    # Markdown 渲染
 │   │   ├── tool-fallback.tsx    # 工具调用回退 UI
@@ -133,6 +135,20 @@ LLM聊天平台/
 ### AD-008: 提示词服务提取
 - **方案**: 从 `chat.py` 中提取系统提示词查询逻辑到 `services/prompt_service.py`
 - **函数**: `get_system_prompt(db, model_id)` — 查询指定模型的启用提示词
+- **状态**: 已完成（2026-03-23）
+
+### AD-009: 思考块架构
+- **SSE 协议**: `chat.py` 在流式回答前发送 `[THINKING_START]` / `[THINKING_END]` 标记
+- **前端解析**: `api.ts` 的 `streamChat` 支持 `StreamChatCallbacks` 接口（onChunk + onThinkingStart + onThinkingEnd）
+- **状态管理**: `chatStore` 新增 `isThinking` + `thinkingStartTime`
+- **UI 组件**: `ThinkingBlock.tsx` — 呼吸渐变动画 + 实时计时 + 思考结束后折叠摘要
+- **状态**: 已完成（2026-03-23）
+
+### AD-010: 欢迎语打字机动画
+- **方案**: `WelcomeTypewriter.tsx` 组件，三组随机文案 + 逐字打字机输出
+- **文案**: "Hello there! Welcome to the Mawen Platform!" / "准备好了，随时开始。" / "我是马文，有什么需要帮忙的吗？"
+- **触发时机**: `currentConversationId` 变化时重新随机 + 重启动画
+- **动画细节**: 40-70ms/字随机节奏，双行文案第二行延迟 300ms 启动，光标闪烁效果
 - **状态**: 已完成（2026-03-23）
 
 ---
@@ -248,4 +264,4 @@ npm run dev
 
 ---
 
-*最后更新: 2026-03-23 — fix-runtime-reload-and-stream 变更完成，BUG-004/005 已修复*
+*最后更新: 2026-03-23 — ui-thinking-block-and-welcome 变更完成，思考块 + 欢迎语打字机动画*
