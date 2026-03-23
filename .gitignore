@@ -55,6 +55,9 @@ cursor-helper/
 # Claude
 .claude/
 
+# 废弃文件夹
+废弃文件夹/
+
 # Playwright
 .playwright-mcp/
 
