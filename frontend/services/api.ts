@@ -20,14 +20,10 @@ function getAuthHeaders(): HeadersInit {
 export interface StreamChatCallbacks {
   /** 接收正式回答数据块的回调 */
   onChunk: (content: string) => void;
-  /** 思考阶段开始回调（可选） */
-  onThinkingStart?: () => void;
-  /** 思考阶段结束回调（可选） */
-  onThinkingEnd?: () => void;
 }
 
 /**
- * 发送流式聊天消息，支持思考阶段标记解析
+ * 发送流式聊天消息
  * @param message 用户消息
  * @param modelId 模型ID
  * @param conversationId 对话ID（可选）
@@ -94,14 +90,6 @@ export async function streamChat(
         const data = line.slice(6);
         if (data === '[DONE]') {
           return result;
-        }
-        if (data === '[THINKING_START]') {
-          cb.onThinkingStart?.();
-          continue;
-        }
-        if (data === '[THINKING_END]') {
-          cb.onThinkingEnd?.();
-          continue;
         }
         if (data.startsWith('[ERROR]')) {
           throw new Error(data.slice(7));

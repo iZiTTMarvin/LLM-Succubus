@@ -4,6 +4,9 @@ import { ReactNode, useCallback, useRef } from "react";
 import {
   useExternalStoreRuntime,
   AssistantRuntimeProvider,
+  CompositeAttachmentAdapter,
+  SimpleImageAttachmentAdapter,
+  SimpleTextAttachmentAdapter,
   type ThreadMessageLike,
   type AppendMessage,
 } from "@assistant-ui/react";
@@ -144,12 +147,6 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
                 ),
               }));
             },
-            onThinkingStart: () => {
-              useChatStore.getState().setIsThinking(true);
-            },
-            onThinkingEnd: () => {
-              useChatStore.getState().setIsThinking(false);
-            },
           },
           abortControllerRef.current.signal
         );
@@ -158,8 +155,9 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
           toast.error(error.message || "聊天请求失败，请重试");
         }
       } finally {
-        useChatStore.getState().setIsThinking(false);
         useChatStore.getState().setIsStreaming(false);
+        // 流完成后刷新对话列表（更新标题等）
+        useChatStore.getState().fetchConversations();
       }
     },
     [] // 无需外部依赖，所有状态通过 useChatStore.getState() 获取
@@ -231,12 +229,6 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
                 ),
               }));
             },
-            onThinkingStart: () => {
-              useChatStore.getState().setIsThinking(true);
-            },
-            onThinkingEnd: () => {
-              useChatStore.getState().setIsThinking(false);
-            },
           },
           abortControllerRef.current.signal
         );
@@ -245,8 +237,8 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
           toast.error(error.message || "重新生成失败");
         }
       } finally {
-        useChatStore.getState().setIsThinking(false);
         useChatStore.getState().setIsStreaming(false);
+        useChatStore.getState().fetchConversations();
       }
     },
     []
@@ -270,6 +262,12 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
     onNew,
     onReload,
     onCancel,
+    adapters: {
+      attachments: new CompositeAttachmentAdapter([
+        new SimpleImageAttachmentAdapter(),
+        new SimpleTextAttachmentAdapter(),
+      ]),
+    },
   });
 
   return (

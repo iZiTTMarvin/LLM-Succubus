@@ -151,6 +151,24 @@ LLM聊天平台/
 - **动画细节**: 40-70ms/字随机节奏，双行文案第二行延迟 300ms 启动，光标闪烁效果
 - **状态**: 已完成（2026-03-23）
 
+### AD-011: 加载态圆球替代假思考块
+- **问题**: 后端无条件发送 `[THINKING_START]`，普通模型也会闪现思考块
+- **方案**: 移除假思考标记，新建 `LoadingOrb.tsx` 呼吸圆球组件，在 `isStreaming && content===""` 时显示
+- **ThinkingBlock 处置**: 保留文件但改为 props 驱动，未来接入真思考模型时重新启用
+- **状态**: 已完成（2026-03-24）
+
+### AD-012: Assistant 消息持久化 + 对话标题智能更新
+- **问题**: `chat.py` 只保存 user 消息，assistant 回复未入库，切换对话后丢失
+- **方案**: `generate()` 内素积完整回复，流结束后 INSERT 到 messages 表；标题为“新对话”时用 user 消息前 20 字更新
+- **前端**: 流完成后 `fetchConversations()` 刷新侧边栏
+- **状态**: 已完成（2026-03-24）
+
+### AD-013: 附件类型限制
+- **方案**: `useExternalStoreRuntime` 中配置 `CompositeAttachmentAdapter`（`SimpleImageAttachmentAdapter` + `SimpleTextAttachmentAdapter`）
+- **支持类型**: `image/*` + 文本文件（.md, .txt 等）
+- **效果**: Ctrl+V 粘贴、拖拽、文件选择器均自动限制类型
+- **状态**: 已完成（2026-03-24）
+
 ---
 
 ## 五、实现进度
@@ -264,4 +282,4 @@ npm run dev
 
 ---
 
-*最后更新: 2026-03-23 — ui-thinking-block-and-welcome 变更完成，思考块 + 欢迎语打字机动画*
+*最后更新: 2026-03-24 — fix-thinking-conversations-attachments 变更完成，加载态圆球 + 对话持久化 + 附件限制*

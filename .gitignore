@@ -61,9 +61,6 @@ cursor-helper/
 # Playwright
 .playwright-mcp/
 
-# OpenSpec
-openspec/
-
 *.bak
 
 # ========== 前端 (Frontend) ==========
@@ -161,7 +158,7 @@ logs/
 *~
 
 # OpenCode / Spec Workflow
-.openspec/
+
 .agignore
 
 # Backup files

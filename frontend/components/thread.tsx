@@ -9,7 +9,7 @@ import { MarkdownText } from "@/components/markdown-text";
 import { ToolFallback } from "@/components/tool-fallback";
 import { TooltipIconButton } from "@/components/tooltip-icon-button";
 import { TypingIndicator } from "@/components/TypingIndicator";
-import { ThinkingBlock } from "@/components/ThinkingBlock";
+import { LoadingOrb } from "@/components/LoadingOrb";
 import { WelcomeTypewriter } from "@/components/WelcomeTypewriter";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -209,9 +209,11 @@ const AssistantMessage: FC = () => {
       className="aui-assistant-message-root fade-in slide-in-from-bottom-1 relative mx-auto w-full max-w-(--thread-max-width) animate-in py-3 duration-150"
       data-role="assistant"
     >
-      {/* 思考块：在正式回答前显示思考状态 */}
-      <ThinkingBlock />
       <div className="aui-assistant-message-content wrap-break-word px-2 text-foreground leading-relaxed">
+        {/* 加载态圆球：流式输出中且 content 为空时显示 */}
+        <AuiIf condition={(s) => s.thread.isRunning && s.message.content.length === 0}>
+          <LoadingOrb />
+        </AuiIf>
         <MessagePrimitive.Parts>
           {({ part }) => {
             if (part.type === "text") return <MarkdownText />;
@@ -221,7 +223,7 @@ const AssistantMessage: FC = () => {
           }}
         </MessagePrimitive.Parts>
         {/* 流式输出时显示打字指示器 */}
-        <AuiIf condition={(s) => s.thread.isRunning}>
+        <AuiIf condition={(s) => s.thread.isRunning && s.message.content.length > 0}>
           <TypingIndicator />
         </AuiIf>
         <MessageError />

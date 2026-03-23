@@ -115,23 +115,49 @@ async def chat(request: ChatRequest, current_user: dict = Depends(get_current_us
     for row in history:
         llm_messages.append({"role": row[0], "content": row[1]})
     
-    # 6. Stream response as SSE（含思考阶段标记）
+    # 6. Stream response as SSE，流结束后保存 assistant 消息并更新标题
     async def generate():
+        full_response = ""
         try:
-            # 发送思考阶段开始标记
-            yield "data: [THINKING_START]\n\n"
-            first_chunk = True
             async for chunk in llm_service.stream_chat(
                 model["provider"], model["api_key"], model["api_url"],
                 model["model_id"], llm_messages
             ):
-                # 第一个正式内容块到达时，结束思考阶段
-                if first_chunk:
-                    yield "data: [THINKING_END]\n\n"
-                    first_chunk = False
+                # chunk 格式为 "data: {text}\n\n"，提取纯文本累积
+                if chunk.startswith("data: "):
+                    text = chunk[6:].rstrip("\n")
+                    if text and text != "[DONE]":
+                        full_response += text
                 yield chunk
         except Exception as e:
             yield f"data: [ERROR] {str(e)}\n\n"
+        
+        # 流结束后保存 assistant 完整回复到数据库
+        if full_response:
+            assistant_msg_id = nanoid()
+            await db.execute(
+                "INSERT INTO messages (id, conversation_id, role, content, model_id) VALUES (?, ?, ?, ?, ?)",
+                (assistant_msg_id, request.conversation_id, "assistant", full_response, request.model_id)
+            )
+            
+            # 如果对话标题为"新对话"，用 user 消息前 20 字自动更新
+            cursor2 = await db.execute(
+                "SELECT title FROM conversations WHERE id = ?",
+                (request.conversation_id,)
+            )
+            title_row = await cursor2.fetchone()
+            if title_row and title_row[0] == "新对话":
+                new_title = request.message[:20] + ("..." if len(request.message) > 20 else "")
+                await db.execute(
+                    "UPDATE conversations SET title = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    (new_title, request.conversation_id)
+                )
+            
+            await db.execute(
+                "UPDATE conversations SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (request.conversation_id,)
+            )
+            await db.commit()
     
     return StreamingResponse(
         generate(),

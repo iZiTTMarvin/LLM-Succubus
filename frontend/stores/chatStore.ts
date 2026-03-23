@@ -78,13 +78,10 @@ interface ChatStore {
   // 消息
   messages: Message[];
   isStreaming: boolean;
-  isThinking: boolean;
-  thinkingStartTime: number | null;
   fetchMessages: (conversationId: string) => Promise<void>;
   addMessage: (message: Message) => void;
   clearMessages: () => void;
   setIsStreaming: (isStreaming: boolean) => void;
-  setIsThinking: (isThinking: boolean) => void;
   
   // 主题
   theme: 'dark' | 'light';
@@ -283,8 +280,6 @@ export const useChatStore = create<ChatStore>()(
       // 消息
       messages: [],
       isStreaming: false,
-      isThinking: false,
-      thinkingStartTime: null,
       
       fetchMessages: async (conversationId: string) => {
         const token = get().token;
@@ -309,14 +304,6 @@ export const useChatStore = create<ChatStore>()(
       clearMessages: () => set({ messages: [] }),
       
       setIsStreaming: (isStreaming: boolean) => set({ isStreaming }),
-      
-      setIsThinking: (isThinking: boolean) => {
-        if (isThinking) {
-          set({ isThinking: true, thinkingStartTime: Date.now() });
-        } else {
-          set({ isThinking: false });
-        }
-      },
       
       // 主题
       theme: 'dark',

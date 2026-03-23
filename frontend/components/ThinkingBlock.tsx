@@ -1,23 +1,28 @@
 "use client";
 
 import { useEffect, useState, type FC } from "react";
-import { useChatStore } from "@/stores/chatStore";
 import { ChevronDownIcon, BrainIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 /**
- * ThinkingBlock — 思考块组件
+ * ThinkingBlock — 思考块组件（保留供未来真思考模型使用）
  *
  * 在 assistant 消息回答前显示「思考中」状态：
  * - 呼吸渐变动画标题
  * - 实时计时器（MM:SS 格式）
  * - 思考结束后折叠为摘要头部（可展开）
  *
- * 由 chatStore.isThinking 驱动显示/隐藏状态
+ * 通过 props 驱动，不依赖 chatStore。当前未在 thread.tsx 中渲染。
+ * 未来接入真思考模型（如 DeepSeek R1）时，重新在 thread.tsx 中集成并传入 props。
  */
-export const ThinkingBlock: FC = () => {
-  const isThinking = useChatStore((s) => s.isThinking);
-  const thinkingStartTime = useChatStore((s) => s.thinkingStartTime);
+interface ThinkingBlockProps {
+  /** 是否正在思考 */
+  isThinking: boolean;
+  /** 思考开始时间戳（ms） */
+  thinkingStartTime: number | null;
+}
+
+export const ThinkingBlock: FC<ThinkingBlockProps> = ({ isThinking, thinkingStartTime }) => {
 
   // 计时器状态
   const [elapsed, setElapsed] = useState(0);
