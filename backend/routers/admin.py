@@ -14,6 +14,7 @@ class ModelCreate(BaseModel):
     api_url: str
     api_key: str
     model_id: str
+    supports_vision: bool | None = None
     enabled: bool = True
     sort_order: int = 0
 
@@ -23,6 +24,7 @@ class ModelUpdate(BaseModel):
     api_url: str | None = None
     api_key: str | None = None
     model_id: str | None = None
+    supports_vision: bool | None = None
     enabled: bool | None = None
     sort_order: int | None = None
 
@@ -30,14 +32,14 @@ class ModelUpdate(BaseModel):
 async def list_models_admin(current_user: dict = Depends(require_admin)):
     async with get_db() as db:
         cursor = await db.execute(
-            "SELECT id, name, provider, api_url, api_key, model_id, enabled, sort_order, created_at, updated_at FROM models ORDER BY sort_order ASC"
+            "SELECT id, name, provider, api_url, api_key, model_id, supports_vision, enabled, sort_order, created_at, updated_at FROM models ORDER BY sort_order ASC"
         )
         rows = await cursor.fetchall()
         return [
             {
                 "id": r[0], "name": r[1], "provider": r[2], "api_url": r[3],
-                "api_key": r[4], "model_id": r[5], "enabled": bool(r[6]),
-                "sort_order": r[7], "created_at": r[8], "updated_at": r[9]
+                "api_key": r[4], "model_id": r[5], "supports_vision": None if r[6] is None else bool(r[6]),
+                "enabled": bool(r[7]), "sort_order": r[8], "created_at": r[9], "updated_at": r[10]
             }
             for r in rows
         ]
@@ -47,12 +49,32 @@ async def create_model(req: ModelCreate, current_user: dict = Depends(require_ad
     model_id = nanoid()
     async with get_db() as db:
         await db.execute(
-            """INSERT INTO models (id, name, provider, api_url, api_key, model_id, enabled, sort_order)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-            (model_id, req.name, req.provider, req.api_url, req.api_key, req.model_id, 1 if req.enabled else 0, req.sort_order)
+            """INSERT INTO models (id, name, provider, api_url, api_key, model_id, supports_vision, enabled, sort_order)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                model_id,
+                req.name,
+                req.provider,
+                req.api_url,
+                req.api_key,
+                req.model_id,
+                None if req.supports_vision is None else (1 if req.supports_vision else 0),
+                1 if req.enabled else 0,
+                req.sort_order,
+            )
         )
         await db.commit()
-    return {"id": model_id, "name": req.name, "provider": req.provider, "api_url": req.api_url, "api_key": req.api_key, "model_id": req.model_id, "enabled": req.enabled, "sort_order": req.sort_order}
+    return {
+        "id": model_id,
+        "name": req.name,
+        "provider": req.provider,
+        "api_url": req.api_url,
+        "api_key": req.api_key,
+        "model_id": req.model_id,
+        "supports_vision": req.supports_vision,
+        "enabled": req.enabled,
+        "sort_order": req.sort_order,
+    }
 
 @router.put("/models/{model_id}")
 async def update_model(model_id: str, req: ModelUpdate, current_user: dict = Depends(require_admin)):
@@ -80,6 +102,9 @@ async def update_model(model_id: str, req: ModelUpdate, current_user: dict = Dep
         if req.model_id is not None:
             updates.append("model_id = ?")
             values.append(req.model_id)
+        if req.supports_vision is not None:
+            updates.append("supports_vision = ?")
+            values.append(1 if req.supports_vision else 0)
         if req.enabled is not None:
             updates.append("enabled = ?")
             values.append(1 if req.enabled else 0)

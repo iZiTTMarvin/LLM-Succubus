@@ -33,6 +33,7 @@ export default function ModelsPage() {
     api_url: '',
     api_key: '',
     model_id: '',
+    supports_vision: null,
   });
 
   /** 加载模型列表 */
@@ -55,7 +56,7 @@ export default function ModelsPage() {
   /** 打开新增表单 */
   const handleAdd = () => {
     setEditingModel(null);
-    setFormData({ name: '', provider: 'openai', api_url: '', api_key: '', model_id: '' });
+    setFormData({ name: '', provider: 'openai', api_url: '', api_key: '', model_id: '', supports_vision: null });
     setShowForm(true);
   };
 
@@ -68,6 +69,7 @@ export default function ModelsPage() {
       api_url: model.api_url,
       api_key: model.api_key,
       model_id: model.model_id,
+      supports_vision: model.supports_vision,
     });
     setShowForm(true);
   };
@@ -83,6 +85,7 @@ export default function ModelsPage() {
         if (formData.api_url !== editingModel.api_url) updates.api_url = formData.api_url;
         if (formData.api_key !== editingModel.api_key) updates.api_key = formData.api_key;
         if (formData.model_id !== editingModel.model_id) updates.model_id = formData.model_id;
+        if (formData.supports_vision !== editingModel.supports_vision) updates.supports_vision = formData.supports_vision;
         await updateModel(editingModel.id, updates);
         toast.success('模型更新成功');
       } else {
@@ -172,6 +175,32 @@ export default function ModelsPage() {
                 required
               />
             </div>
+            <div>
+              <label className="block text-sm font-medium mb-1">视觉能力</label>
+              <select
+                value={
+                  formData.supports_vision === null || formData.supports_vision === undefined
+                    ? 'auto'
+                    : formData.supports_vision
+                      ? 'true'
+                      : 'false'
+                }
+                onChange={(e) =>
+                  setFormData({
+                    ...formData,
+                    supports_vision:
+                      e.target.value === 'auto'
+                        ? null
+                        : e.target.value === 'true',
+                  })
+                }
+                className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <option value="auto">自动判断</option>
+                <option value="true">强制支持</option>
+                <option value="false">强制不支持</option>
+              </select>
+            </div>
             <div className="col-span-2">
               <label className="block text-sm font-medium mb-1">API Key</label>
               <input
@@ -205,6 +234,7 @@ export default function ModelsPage() {
                 <th className="text-left px-4 py-3 font-medium">Provider</th>
                 <th className="text-left px-4 py-3 font-medium">API URL</th>
                 <th className="text-left px-4 py-3 font-medium">Model ID</th>
+                <th className="text-center px-4 py-3 font-medium">视觉</th>
                 <th className="text-center px-4 py-3 font-medium">状态</th>
                 <th className="text-right px-4 py-3 font-medium">操作</th>
               </tr>
@@ -216,6 +246,18 @@ export default function ModelsPage() {
                   <td className="px-4 py-3 text-muted-foreground">{model.provider}</td>
                   <td className="px-4 py-3 text-muted-foreground truncate max-w-[200px]">{model.api_url}</td>
                   <td className="px-4 py-3 font-mono text-xs">{model.model_id}</td>
+                  <td className="px-4 py-3 text-center">
+                    <span className={cn(
+                      "inline-block px-2 py-0.5 rounded-full text-xs font-medium",
+                      model.supports_vision === true
+                        ? "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400"
+                        : model.supports_vision === false
+                          ? "bg-zinc-100 text-zinc-700 dark:bg-zinc-900/30 dark:text-zinc-400"
+                          : "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400"
+                    )}>
+                      {model.supports_vision === true ? '手动开启' : model.supports_vision === false ? '手动关闭' : '自动'}
+                    </span>
+                  </td>
                   <td className="px-4 py-3 text-center">
                     <span className={cn(
                       "inline-block px-2 py-0.5 rounded-full text-xs font-medium",

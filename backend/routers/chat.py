@@ -1,19 +1,66 @@
 """Chat router - Streaming SSE chat endpoint."""
 
+import base64
 import json
 import logging
+import re
+from io import BytesIO
+
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
+from PIL import Image
 from pydantic import BaseModel
+
+from backend.database import get_db_dep
 from backend.routers.auth import get_current_user
 from backend.services.llm_service import LLMService
-from backend.database import get_db_dep
 from backend.services.prompt_service import get_system_prompt
 from nanoid import generate as nanoid
 
 router = APIRouter(tags=["chat"])
 llm_service = LLMService()
 logger = logging.getLogger(__name__)
+
+VISION_ALLOWED_PATTERNS = (
+    r"gpt-4o(?:[-.\w]+)?",
+    r"gpt-4\.1(?:[-.\w]+)?",
+    r"gpt-4\.5(?:[-.\w]+)?",
+    r"gpt-5(?:[-.\w]+)?",
+    r"chatgpt-4o(?:[-.\w]+)?",
+    r"o1(?:[-.\w]+)?",
+    r"o3(?:[-.\w]+)?",
+    r"o4(?:[-.\w]+)?",
+    r"claude-3(?:[-.\w]+)?",
+    r"claude-(?:haiku|sonnet|opus)-4(?:[-.\w]+)?",
+    r"gemini(?:[-.][\w]+)?",
+    r"grok-vision-beta",
+    r"grok-4(?:[-.\w]+)?",
+    r"glm-4(?:\.\d+)?v(?:[-.\w]+)?",
+    r"qwen(?:2(?:\.5)?|3(?:\.5)?)?-vl(?:[-.\w]+)?",
+    r"qwen(?:2\.5|3)?-omni(?:[-.\w]+)?",
+    r"qvq(?:[-.\w]+)?",
+    r"internvl(?:2)?(?:[-.\w]+)?",
+    r"minicpm(?:-v)?(?:[-.\w]+)?",
+    r"deepseek-vl(?:[-.\w]+)?",
+    r"doubao-(?:vision|seed-(?:1[.-][68]|2[.-]0|code))(?:[-.\w]+)?",
+    r"gemma-3(?:[-.\w]+)?",
+    r"llama-(?:guard-4|4)(?:[-.\w]+)?",
+    r"pixtral(?:[-.\w]+)?",
+    r"mimo-v2-omni(?:[-.\w]+)?",
+    r"step-1(?:o|v)(?:[-.\w]+)?",
+)
+
+VISION_EXCLUDED_PATTERNS = (
+    r"gpt-4-\d{4}-preview",
+    r"gpt-4-turbo-preview",
+    r"gpt-4-32k",
+    r"o1-mini",
+    r"o3-mini",
+    r"o1-preview",
+)
+
+VISION_ALLOWED_REGEX = re.compile(rf"(?:{'|'.join(VISION_ALLOWED_PATTERNS)})", re.IGNORECASE)
+VISION_EXCLUDED_REGEX = re.compile(rf"(?:{'|'.join(VISION_EXCLUDED_PATTERNS)})", re.IGNORECASE)
 
 
 def _guess_image_mime(name: str | None) -> str:
@@ -29,25 +76,32 @@ def _guess_image_mime(name: str | None) -> str:
     return "image/png"
 
 
-def _build_user_multimodal_content(text: str, attachments_json: str | None) -> str | list[dict]:
+def _parse_attachments_json(attachments_json: str | None) -> list[dict] | None:
     if not attachments_json:
-        return text
+        return None
 
     try:
         attachments = json.loads(attachments_json)
     except (TypeError, json.JSONDecodeError):
-        logger.warning("历史消息附件 JSON 解析失败，已回退纯文本")
-        return text
+        logger.warning("附件 JSON 解析失败，已回退为空")
+        return None
 
     if not isinstance(attachments, list):
-        logger.warning("历史消息附件格式异常（非数组），已回退纯文本")
+        logger.warning("附件格式异常（非数组），已回退为空")
+        return None
+
+    return [item for item in attachments if isinstance(item, dict)]
+
+
+def _build_user_multimodal_content_from_attachments(text: str, attachments: list[dict] | None) -> str | list[dict]:
+    if not attachments:
         return text
 
     content_blocks: list[dict] = [{"type": "text", "text": text}]
     image_count = 0
 
     for att in attachments:
-        if not isinstance(att, dict) or att.get("type") != "image":
+        if att.get("type") != "image":
             continue
 
         data_b64 = att.get("data_b64")
@@ -72,32 +126,64 @@ def _build_user_multimodal_content(text: str, attachments_json: str | None) -> s
     return content_blocks
 
 
+def _build_user_multimodal_content(text: str, attachments_json: str | None) -> str | list[dict]:
+    return _build_user_multimodal_content_from_attachments(text, _parse_attachments_json(attachments_json))
+
+
 def _model_supports_image_input(model: dict) -> bool:
     provider = str(model.get("provider") or "").lower()
     model_identifier = str(model.get("model_id") or "").lower()
+    model_name = str(model.get("name") or "").lower().replace(" ", "-")
+    supports_vision_override = model.get("supports_vision")
 
-    # 当前 Anthropic 分支使用 text_stream，未实现图像 block 传递
     if provider == "anthropic":
         return False
 
-    # OpenAI 及 OpenAI-compatible（custom）按模型标识做能力判定
+    if supports_vision_override is not None:
+        return bool(supports_vision_override)
+
     if provider in {"openai", "custom"}:
-        vision_markers = (
-            "gpt-4o",
-            "gpt-4.1",
-            "gpt-4-turbo",
-            "gpt-4-vision",
-            "vision",
-            "-vl",
-            "gemini",
-            "glm-4v",
-            "doubao-vision",
-            "minicpm-v",
-            "internvl",
-        )
-        return any(marker in model_identifier for marker in vision_markers)
+        candidates = [model_identifier, model_name]
+        for candidate in candidates:
+            if VISION_EXCLUDED_REGEX.search(candidate):
+                continue
+            if VISION_ALLOWED_REGEX.search(candidate):
+                return True
 
     return False
+
+
+def _validate_attachments(model: dict, attachments: list[dict] | None) -> None:
+    if not attachments:
+        return
+
+    if not _model_supports_image_input(model):
+        raise HTTPException(400, f"模型 {model['name']} 暂不支持图片输入，请切换视觉模型")
+
+    for att in attachments:
+        try:
+            data_b64 = att.get("data_b64")
+            if not isinstance(data_b64, str) or not data_b64.strip():
+                raise HTTPException(400, f"附件 {att.get('name', '未知文件')} 缺少有效图片数据")
+
+            data = base64.b64decode(data_b64)
+            if len(data) > 5 * 1024 * 1024:
+                raise HTTPException(400, f"附件 {att.get('name', '未知文件')} 超过 5MB")
+
+            if att.get("type") == "image":
+                try:
+                    img = Image.open(BytesIO(data))
+                    if img.format not in ["PNG", "JPEG", "GIF", "WEBP"]:
+                        raise HTTPException(400, f"不支持的图片格式: {img.format}")
+                except HTTPException:
+                    raise
+                except Exception:
+                    raise HTTPException(400, f"无法解析图片: {att.get('name', '未知文件')}")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.exception("附件处理失败")
+            raise HTTPException(400, f"附件处理失败: {str(exc)}")
 
 
 class ChatRequest(BaseModel):
@@ -105,17 +191,17 @@ class ChatRequest(BaseModel):
     model_id: str
     conversation_id: str | None = None
     attachments: list[dict] | None = None
+    regenerate_message_id: str | None = None
 
 
 @router.post("")
 async def chat(request: ChatRequest, current_user: dict = Depends(get_current_user), db=Depends(get_db_dep)):
     """
     Streaming chat endpoint - sends SSE events for real-time response streaming.
-    
+
     Creates a new conversation if needed, saves messages to database,
     and streams LLM responses as Server-Sent Events.
     """
-    # 1. Validate model exists and is enabled
     cursor = await db.execute(
         "SELECT * FROM models WHERE id = ? AND enabled = 1", (request.model_id,)
     )
@@ -123,40 +209,12 @@ async def chat(request: ChatRequest, current_user: dict = Depends(get_current_us
     if not model:
         raise HTTPException(404, "模型不存在")
     model = dict(model)
-    
-    # 2. 获取系统提示词（通过 prompt_service 统一查询）
+
     system_prompt = await get_system_prompt(db, request.model_id)
-    
-    if request.attachments:
-        if not _model_supports_image_input(model):
-            raise HTTPException(400, f"模型 {model['name']} 暂不支持图片输入，请切换视觉模型")
 
-        import base64
-        from PIL import Image
-        from io import BytesIO
+    if request.regenerate_message_id and not request.conversation_id:
+        raise HTTPException(400, "重新生成必须基于已有对话")
 
-        for att in request.attachments:
-            try:
-                # Decode and validate size
-                data = base64.b64decode(att["data_b64"])
-                if len(data) > 5 * 1024 * 1024:  # 5MB
-                    raise HTTPException(400, f"附件 {att.get('name', '未知文件')} 超过 5MB")
-
-                # Validate image format if it's an image
-                if att.get("type") == "image":
-                    try:
-                        img = Image.open(BytesIO(data))
-                        if img.format not in ["PNG", "JPEG", "GIF", "WEBP"]:
-                            raise HTTPException(400, f"不支持的图片格式: {img.format}")
-                    except Exception:
-                        raise HTTPException(400, f"无法解析图片: {att.get('name', '未知文件')}")
-            except HTTPException:
-                raise
-            except Exception as e:
-                logger.exception("附件处理失败")
-                raise HTTPException(400, f"附件处理失败: {str(e)}")
-    
-    # 3. Create conversation if needed, or verify existing one belongs to user
     if not request.conversation_id:
         conv_id = nanoid()
         title = request.message[:20] + "..." if len(request.message) > 20 else request.message
@@ -167,7 +225,6 @@ async def chat(request: ChatRequest, current_user: dict = Depends(get_current_us
         await db.commit()
         request.conversation_id = conv_id
     else:
-        # Verify conversation belongs to current user
         cursor = await db.execute(
             "SELECT * FROM conversations WHERE id = ? AND user_id = ? AND deleted_at IS NULL",
             (request.conversation_id, current_user["id"])
@@ -175,25 +232,55 @@ async def chat(request: ChatRequest, current_user: dict = Depends(get_current_us
         conv = await cursor.fetchone()
         if not conv:
             raise HTTPException(404, "对话不存在")
-    
-    # 4. Save user message to database
-    user_msg_id = nanoid()
-    attachments_json = json.dumps(request.attachments) if request.attachments else None
-    await db.execute(
-        "INSERT INTO messages (id, conversation_id, role, content, attachments, model_id) VALUES (?, ?, ?, ?, ?, ?)",
-        (user_msg_id, request.conversation_id, "user", request.message, attachments_json, request.model_id)
-    )
-    
-    # Update conversation timestamp
-    await db.execute(
-        "UPDATE conversations SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-        (request.conversation_id,)
-    )
-    await db.commit()
-    
-    # 5. Build messages list for LLM (with history and optional system prompt)
+
+    effective_message = request.message
+    effective_attachments = request.attachments
+    title_source_message = request.message
+    regenerate_rowid: int | None = None
+
+    if request.regenerate_message_id:
+        cursor = await db.execute(
+            """
+            SELECT m.rowid AS message_rowid, m.role, m.content, m.attachments
+            FROM messages m
+            JOIN conversations c ON c.id = m.conversation_id
+            WHERE m.id = ? AND m.conversation_id = ? AND c.user_id = ? AND c.deleted_at IS NULL
+            """,
+            (request.regenerate_message_id, request.conversation_id, current_user["id"])
+        )
+        regenerate_target = await cursor.fetchone()
+        if not regenerate_target:
+            raise HTTPException(404, "找不到可重新生成的用户消息")
+        if regenerate_target["role"] != "user":
+            raise HTTPException(400, "只能重新生成用户消息对应的回复")
+
+        effective_message = regenerate_target["content"]
+        title_source_message = effective_message
+        effective_attachments = _parse_attachments_json(regenerate_target["attachments"])
+        regenerate_rowid = regenerate_target["message_rowid"]
+
+    _validate_attachments(model, effective_attachments)
+
+    if regenerate_rowid is not None:
+        await db.execute(
+            "DELETE FROM messages WHERE conversation_id = ? AND rowid > ?",
+            (request.conversation_id, regenerate_rowid)
+        )
+    else:
+        user_msg_id = nanoid()
+        attachments_json = json.dumps(effective_attachments) if effective_attachments else None
+        await db.execute(
+            "INSERT INTO messages (id, conversation_id, role, content, attachments, model_id) VALUES (?, ?, ?, ?, ?, ?)",
+            (user_msg_id, request.conversation_id, "user", effective_message, attachments_json, request.model_id)
+        )
+        await db.execute(
+            "UPDATE conversations SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (request.conversation_id,)
+        )
+        await db.commit()
+
     cursor = await db.execute(
-        "SELECT role, content, attachments FROM messages WHERE conversation_id = ? ORDER BY created_at ASC",
+        "SELECT role, content, attachments FROM messages WHERE conversation_id = ? ORDER BY created_at ASC, rowid ASC",
         (request.conversation_id,)
     )
     history = await cursor.fetchall()
@@ -212,8 +299,7 @@ async def chat(request: ChatRequest, current_user: dict = Depends(get_current_us
             })
         else:
             llm_messages.append({"role": role, "content": content})
-    
-    # 6. Stream response as SSE，流结束后保存 assistant 消息并更新标题
+
     async def generate():
         accumulated_thinking = ""
         accumulated_content = ""
@@ -222,7 +308,6 @@ async def chat(request: ChatRequest, current_user: dict = Depends(get_current_us
                 model["provider"], model["api_key"], model["api_url"],
                 model["model_id"], llm_messages
             ):
-                # chunk 格式为 "data: {...}\n\n" (JSON) 或 "data: [DONE]\n\n"
                 if chunk.startswith("data: "):
                     raw = chunk[6:].rstrip("\n")
                     if raw and raw != "[DONE]":
@@ -233,19 +318,17 @@ async def chat(request: ChatRequest, current_user: dict = Depends(get_current_us
                             else:
                                 accumulated_content += event.get("text", "")
                         except (json.JSONDecodeError, AttributeError):
-                            # fallback: 纯文本当作 content
                             accumulated_content += raw
                 yield chunk
         except Exception:
             logger.exception("chat stream failed")
             yield "data: [ERROR] 服务暂时不可用，请稍后重试\n\n"
 
-        # 流结束后保存 assistant 完整回复到数据库
-        # 思考内容用 <think> 标签包裹，方便历史消息解析
-        if accumulated_thinking:
-            full_response = f"<think>{accumulated_thinking}</think>{accumulated_content}"
-        else:
-            full_response = accumulated_content
+        full_response = (
+            f"<think>{accumulated_thinking}</think>{accumulated_content}"
+            if accumulated_thinking
+            else accumulated_content
+        )
 
         if full_response:
             try:
@@ -255,27 +338,27 @@ async def chat(request: ChatRequest, current_user: dict = Depends(get_current_us
                     (assistant_msg_id, request.conversation_id, "assistant", full_response, request.model_id)
                 )
 
-                # 如果对话标题为"新对话"，用 user 消息前 20 字自动更新
                 cursor2 = await db.execute(
                     "SELECT title FROM conversations WHERE id = ?",
                     (request.conversation_id,)
                 )
                 title_row = await cursor2.fetchone()
                 if title_row and title_row[0] == "新对话":
-                    new_title = request.message[:20] + ("..." if len(request.message) > 20 else "")
+                    new_title = title_source_message[:20] + ("..." if len(title_source_message) > 20 else "")
                     await db.execute(
                         "UPDATE conversations SET title = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
                         (new_title, request.conversation_id)
                     )
+                else:
+                    await db.execute(
+                        "UPDATE conversations SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                        (request.conversation_id,)
+                    )
 
-                await db.execute(
-                    "UPDATE conversations SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                    (request.conversation_id,)
-                )
                 await db.commit()
             except Exception:
                 logger.exception("保存 assistant 消息失败")
-    
+
     return StreamingResponse(
         generate(),
         media_type="text/event-stream",

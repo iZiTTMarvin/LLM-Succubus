@@ -31,18 +31,15 @@ export function Sidebar() {
   const { logout } = useAuth();
   const router = useRouter();
 
-  // 过滤对话
   const filteredConversations = conversations.filter(conv =>
     conv.title.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
-  // 选择对话
   const handleSelectConversation = async (id: string) => {
     setCurrentConversation(id);
     await fetchMessages(id);
   };
 
-  // 新建对话
   const handleNewConversation = async () => {
     const id = await createConversation(selectedModelId || undefined);
     if (id) {
@@ -59,9 +56,10 @@ export function Sidebar() {
   const handleConfirmDelete = async () => {
     if (!pendingDeleteConversationId) return;
 
-    await deleteConversation(pendingDeleteConversationId);
+    const targetConversationId = pendingDeleteConversationId;
+    await deleteConversation(targetConversationId);
 
-    if (currentConversationId === pendingDeleteConversationId) {
+    if (currentConversationId === targetConversationId) {
       setCurrentConversation(null);
     }
 
@@ -75,7 +73,6 @@ export function Sidebar() {
     }
   };
 
-  // 登出
   const handleLogout = () => {
     logout();
     router.push('/login');
@@ -84,7 +81,6 @@ export function Sidebar() {
   return (
     <>
       <div className="flex flex-col h-full">
-        {/* 搜索框 */}
         <div className="p-3">
           <div className="relative">
             <SearchIcon className="absolute left-3 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
@@ -98,7 +94,6 @@ export function Sidebar() {
           </div>
         </div>
 
-        {/* 新建对话按钮 */}
         <div className="px-3 pb-3">
           <Button
             onClick={handleNewConversation}
@@ -110,7 +105,6 @@ export function Sidebar() {
           </Button>
         </div>
 
-        {/* 对话列表 */}
         <div className="flex-1 overflow-y-auto px-2">
           {filteredConversations.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-8 text-muted-foreground text-sm">
@@ -149,9 +143,7 @@ export function Sidebar() {
           )}
         </div>
 
-        {/* 底部用户信息 */}
         <div className="p-3 border-t border-border space-y-2">
-          {/* 管理员入口 */}
           {useChatStore.getState().user?.role === 'admin' && (
             <Button
               variant="outline"

@@ -30,6 +30,7 @@ export interface ModelCreateParams {
   api_url: string;
   api_key: string;
   model_id: string;
+  supports_vision?: boolean | null;
   enabled?: boolean;
   sort_order?: number;
 }
@@ -41,6 +42,7 @@ export interface ModelUpdateParams {
   api_url?: string;
   api_key?: string;
   model_id?: string;
+  supports_vision?: boolean | null;
   enabled?: boolean;
   sort_order?: number;
 }
@@ -53,6 +55,7 @@ export interface AdminModel {
   api_url: string;
   api_key: string;
   model_id: string;
+  supports_vision: boolean | null;
   enabled: boolean;
   sort_order: number;
   created_at: string;

@@ -1,9 +1,8 @@
 """LLM Service - Multi-model LLM client factory with streaming support."""
 
 import json
-import os
-from openai import AsyncOpenAI
 from anthropic import AsyncAnthropic
+from openai import AsyncOpenAI
 
 
 def _make_event(type_: str, text: str) -> str:
@@ -29,7 +28,7 @@ class LLMService:
         Returns:
             Async client instance for the provider
         """
-        key = f"{provider}:{api_key}"
+        key = f"{provider}:{api_url or ''}:{api_key}"
         if key not in self.clients:
             if provider == "openai" or provider == "custom":
                 self.clients[key] = AsyncOpenAI(api_key=api_key, base_url=api_url or None)
@@ -77,12 +76,10 @@ class LLMService:
                     continue
                 delta = chunk.choices[0].delta
 
-                # Reasoning content (DeepSeek R1, Grok, etc.)
                 reasoning = getattr(delta, "reasoning_content", None)
                 if reasoning:
                     yield _make_event("thinking", reasoning)
 
-                # Normal content
                 if delta.content:
                     yield _make_event("text", delta.content)
 

@@ -40,12 +40,19 @@ async def init_db():
                 api_url TEXT NOT NULL,
                 api_key TEXT NOT NULL,
                 model_id TEXT NOT NULL,
+                supports_vision INTEGER,
                 enabled INTEGER DEFAULT 1,
                 sort_order INTEGER DEFAULT 0,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
             )
         """)
+
+        cursor = await db.execute("PRAGMA table_info(models)")
+        columns = await cursor.fetchall()
+        column_names = {column[1] for column in columns}
+        if "supports_vision" not in column_names:
+            await db.execute("ALTER TABLE models ADD COLUMN supports_vision INTEGER")
 
         # Create prompts table
         await db.execute("""

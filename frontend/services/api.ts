@@ -1,4 +1,5 @@
 import { useChatStore } from '@/stores/chatStore';
+import { extractSseFrames, parseSseFrameData } from '@/lib/utils';
 
 export interface ApiConversation {
   id: string;
@@ -11,6 +12,17 @@ export interface ApiModel {
 
 export interface ApiMessage {
   [key: string]: unknown;
+}
+
+export interface ChatAttachmentPayload {
+  type: string;
+  name: string;
+  data_b64: string;
+}
+
+export interface StreamChatRequestOptions {
+  attachments?: ChatAttachmentPayload[];
+  regenerateMessageId?: string;
 }
 
 // API基础URL
@@ -26,20 +38,47 @@ export interface StreamChatCallbacks {
   onThinkingChunk?: (content: string) => void;
 }
 
+function handleParsedFrame(
+  parsed: ReturnType<typeof parseSseFrameData>,
+  callbacks: StreamChatCallbacks,
+  appendResult: (text: string) => void,
+): string | null {
+  if (parsed.kind === 'ignore') {
+    return null;
+  }
+
+  if (parsed.kind === 'done') {
+    return 'done';
+  }
+
+  if (parsed.kind === 'error') {
+    throw new Error(parsed.message);
+  }
+
+  if (parsed.eventType === 'thinking') {
+    callbacks.onThinkingChunk?.(parsed.text);
+    return null;
+  }
+
+  callbacks.onChunk(parsed.text);
+  appendResult(parsed.text);
+  return null;
+}
+
 /**
  * 发送流式聊天消息
  * @param message 用户消息
  * @param modelId 模型ID
  * @param conversationId 对话ID（可选）
- * @param attachments 附件（可选）
- * @param callbacks 回调函数集合（onChunk, onThinkingStart, onThinkingEnd）
+ * @param options 附件与重生成参数（可选）
+ * @param callbacks 回调函数集合
  * @param signal AbortController signal
  */
 export async function streamChat(
   message: string,
   modelId: string,
   conversationId: string | null,
-  attachments: Array<{ type: string; name: string; data_b64: string }> | undefined,
+  options: StreamChatRequestOptions | undefined,
   callbacks: StreamChatCallbacks | ((content: string) => void),
   signal: AbortSignal
 ): Promise<string | null> {
@@ -65,7 +104,8 @@ export async function streamChat(
       message,
       model_id: modelId,
       conversation_id: conversationId,
-      attachments: attachments || [],
+      attachments: options?.attachments || [],
+      regenerate_message_id: options?.regenerateMessageId ?? null,
     }),
     signal,
   });
@@ -92,39 +132,46 @@ export async function streamChat(
   const reader = response.body!.getReader();
   const decoder = new TextDecoder();
   let result = '';
+  let pendingBuffer = '';
 
   while (true) {
     const { done, value } = await reader.read();
-    if (done) break;
+    pendingBuffer += decoder.decode(value ?? new Uint8Array(), { stream: !done });
 
-    const chunk = decoder.decode(value);
-    const lines = chunk.split('\n');
+    const { frames, remainder } = extractSseFrames(pendingBuffer);
+    pendingBuffer = remainder;
 
-    for (const line of lines) {
-      if (!line.startsWith('data: ')) continue;
+    for (const frame of frames) {
+      const signalResult = handleParsedFrame(
+        parseSseFrameData(frame),
+        cb,
+        (text) => {
+          result += text;
+        },
+      );
 
-      const data = line.slice(6);
-      if (data === '[DONE]') {
+      if (signalResult === 'done') {
         return result;
       }
-      if (data.startsWith('[ERROR]')) {
-        throw new Error(data.slice(7).trim());
-      }
+    }
 
-      // 尝试 JSON 解析（新格式：{type, text}）
-      try {
-        const event = JSON.parse(data) as { type: string; text: string };
-        if (event.type === 'thinking') {
-          cb.onThinkingChunk?.(event.text);
-        } else {
-          cb.onChunk(event.text);
-          result += event.text;
-        }
-      } catch {
-        // fallback：纯文本（旧格式兼容）
-        cb.onChunk(data);
-        result += data;
-      }
+    if (done) {
+      break;
+    }
+  }
+
+  const finalFrame = pendingBuffer.trim();
+  if (finalFrame) {
+    const signalResult = handleParsedFrame(
+      parseSseFrameData(finalFrame),
+      cb,
+      (text) => {
+        result += text;
+      },
+    );
+
+    if (signalResult === 'done') {
+      return result;
     }
   }
 

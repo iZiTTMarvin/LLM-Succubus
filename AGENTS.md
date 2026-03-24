@@ -175,6 +175,13 @@ LLM聊天平台/
 - **DB 兼容**: 思考内容以 `<think>` 标签包裹存入 DB，历史消息 `parseThinkingFromText` 解析
 - **状态**: 已完成（2026-03-24）
 
+### AD-015: 视觉能力判定改为“自动启发式 + 人工覆盖”
+- **问题**: 仅靠狭窄的模型名关键词会误判 `grok-4.20-beta` 这类实际支持图片输入的模型
+- **方案**: 后端 `chat.py` 使用更完整的视觉模型启发式规则，并在模型配置中新增 `supports_vision` 可选字段，支持 `自动判断 / 强制支持 / 强制不支持`
+- **前端**: 管理后台 `/admin/models` 提供视觉能力覆盖开关，管理员可修正自动识别结果
+- **边界**: Anthropic 当前仍明确视为不支持图片输入，因为本项目尚未实现其图片消息协议
+- **状态**: 已完成（2026-03-24）
+
 ---
 
 ## 五、实现进度
@@ -209,6 +216,7 @@ LLM聊天平台/
 - [x] localStorage 持久化
 - [x] Toast 通知: sonner 集成，替换 alert/console.error
 - [x] 打字指示器动画: 三圆点 bounce 动画（TypingIndicator 组件）
+- [x] 视觉能力判定: 自动启发式 + 管理后台人工覆盖
 
 ---
 
@@ -229,7 +237,7 @@ LLM聊天平台/
 ### BUG-005: AsyncCompletions.stream() unexpected keyword 'stream' — ✅ 已修复（2026-03-23）
 - **修复**: `llm_service.py` 将 `.stream(... stream=True)` 改为 `.create(stream=True)` 标准流式调用
 
-> 当前无已知未解决问题。
+> 当前无已知未解决功能故障；带图重生成仍待专项回归验证。
 
 ---
 
@@ -288,4 +296,4 @@ npm run dev
 
 ---
 
-*最后更新: 2026-03-24 — fix-thinking-conversations-attachments 变更完成，加载态圆球 + 对话持久化 + 附件限制*
+*最后更新: 2026-03-24 — fix-image-delivery-and-confirm-modal 补充完成，视觉能力自动判定 + 人工覆盖、图片链路与确认弹窗修复*

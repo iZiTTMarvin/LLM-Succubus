@@ -15,6 +15,11 @@ import { streamChat } from "@/services/api";
 import { nanoid } from "nanoid";
 import { toast } from "sonner";
 import { parseThinkingFromText, StreamThinkingParser } from "@/lib/parseThinking";
+import {
+  getImageDataBase64FromAttachmentContent,
+  getImageDataBase64FromSource,
+  isRemoteHttpUrl,
+} from "@/lib/utils";
 
 type AttachmentPayload = { type: "image"; name: string; data_b64: string };
 
@@ -33,6 +38,13 @@ type ImagePartLike = {
   image?: unknown;
 };
 
+type AttachmentLike = {
+  type?: unknown;
+  name?: unknown;
+  file?: unknown;
+  content?: Array<{ type?: string; image?: string }>;
+};
+
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
@@ -42,6 +54,10 @@ function isImagePartLike(value: unknown): value is ImagePartLike {
 }
 
 function isImageLikeObject(value: unknown): value is ImageLikeObject {
+  return isObject(value);
+}
+
+function isAttachmentLike(value: unknown): value is AttachmentLike {
   return isObject(value);
 }
 
@@ -58,16 +74,24 @@ function fileToBase64(file: File): Promise<string> {
   });
 }
 
-function parseDataUrl(input: string): string | null {
-  const match = input.match(/^data:image\/[a-zA-Z0-9.+-]+;base64,(.+)$/);
-  return match?.[1] || null;
-}
-
 function inferImageName(rawName: unknown, index: number): string {
   if (typeof rawName === "string" && rawName.trim()) {
     return rawName;
   }
   return `image-${index + 1}.png`;
+}
+
+function parseImageSourceString(input: string, index: number): string {
+  if (isRemoteHttpUrl(input)) {
+    throw new Error(`第 ${index + 1} 个图片附件暂不支持远程 URL，请重新选择本地图片`);
+  }
+
+  const data_b64 = getImageDataBase64FromSource(input);
+  if (!data_b64) {
+    throw new Error(`第 ${index + 1} 个图片附件格式不受支持`);
+  }
+
+  return data_b64;
 }
 
 async function normalizeImagePart(part: unknown, index: number): Promise<AttachmentPayload | null> {
@@ -87,14 +111,10 @@ async function normalizeImagePart(part: unknown, index: number): Promise<Attachm
   }
 
   if (typeof imageSource === "string") {
-    const data_b64 = parseDataUrl(imageSource);
-    if (!data_b64) {
-      throw new Error(`第 ${index + 1} 个图片附件格式不受支持`);
-    }
     return {
       type: "image",
       name: inferImageName(undefined, index),
-      data_b64,
+      data_b64: parseImageSourceString(imageSource, index),
     };
   }
 
@@ -119,14 +139,10 @@ async function normalizeImagePart(part: unknown, index: number): Promise<Attachm
               : null;
 
     if (dataUrlCandidate) {
-      const data_b64 = parseDataUrl(dataUrlCandidate);
-      if (!data_b64) {
-        throw new Error(`第 ${index + 1} 个图片附件不是有效的 base64 data URL`);
-      }
       return {
         type: "image",
         name: inferImageName(imageSource.name, index),
-        data_b64,
+        data_b64: parseImageSourceString(dataUrlCandidate, index),
       };
     }
 
@@ -154,6 +170,44 @@ async function extractImageAttachments(parts: AppendMessage["content"]): Promise
   return attachments;
 }
 
+async function extractImageAttachmentsFromMessage(message: AppendMessage): Promise<AttachmentPayload[]> {
+  const runtimeAttachments = message.attachments ?? [];
+  const attachments: AttachmentPayload[] = [];
+
+  for (let index = 0; index < runtimeAttachments.length; index += 1) {
+    const attachment = runtimeAttachments[index];
+    if (!isAttachmentLike(attachment) || attachment.type !== "image") {
+      continue;
+    }
+
+    if (attachment.file instanceof File) {
+      attachments.push({
+        type: "image",
+        name: inferImageName(attachment.file.name || attachment.name, index),
+        data_b64: await fileToBase64(attachment.file),
+      });
+      continue;
+    }
+
+    const data_b64 = getImageDataBase64FromAttachmentContent(attachment.content);
+    if (!data_b64) {
+      throw new Error(`第 ${index + 1} 个图片附件缺少可识别的数据源`);
+    }
+
+    attachments.push({
+      type: "image",
+      name: inferImageName(attachment.name, index),
+      data_b64,
+    });
+  }
+
+  if (attachments.length > 0) {
+    return attachments;
+  }
+
+  return extractImageAttachments(message.content);
+}
+
 /**
  * 将 store Message 转换为 assistant-ui ThreadMessageLike
  * 对 assistant 消息：若 content 含 <think> 标签（DB 历史消息），一次性解析并移除
@@ -167,7 +221,6 @@ function convertMessage(message: {
   attachments?: Array<{ type: "image" | "file"; name: string; data_b64: string }>;
 }): ThreadMessageLike {
   if (message.role === "assistant") {
-    // 历史消息从 DB 加载时，content 仍含 <think> 标签，需要解析
     const hasThinkTag = /<think>/i.test(message.content);
     if (hasThinkTag && !message.thinkingContent) {
       const parsed = parseThinkingFromText(message.content);
@@ -191,20 +244,15 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
 
   const abortControllerRef = useRef<AbortController | null>(null);
 
-  /**
-   * 流式请求核心 — 双轨兼容解析
-   *
-   * Track 1（字段级）：后端 JSON SSE 已区分 type:"thinking" / type:"text"，
-   *   api.ts 通过 onThinkingChunk / onChunk 分发，这里直接追加。
-   * Track 2（标签级 fallback）：若整个流中未收到任何 thinking 事件，
-   *   流结束后对累积的 content 执行 parseThinkingFromText 提取 <think> 标签。
-   */
   const streamWithThinkingParse = useCallback(
     async (
       userContent: string,
       modelId: string,
       convId: string,
-      attachments?: Array<{ type: string; name: string; data_b64: string }>,
+      requestOptions?: {
+        attachments?: Array<{ type: string; name: string; data_b64: string }>;
+        regenerateMessageId?: string;
+      },
     ) => {
       const assistantMessageId = nanoid();
       useChatStore.getState().addMessage({
@@ -223,10 +271,8 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
       let thinkingStartTime: number | null = null;
       let thinkingPhaseEnded = false;
 
-      // Track 2: 实时标签解析器（处理 <think> 嵌入在 content 中的情况）
       const tagParser = new StreamThinkingParser();
 
-      // 更新 store 的辅助函数
       const updateStore = (extra?: Partial<{
         isThinking: boolean;
         thinkingStartTime: number;
@@ -246,7 +292,6 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
         }));
       };
 
-      // 处理 parser 输出的通用逻辑（Track 2 标签级）
       const handleParserOutput = (visibleDelta: string, thinkingDelta: string) => {
         let extra: Partial<{
           isThinking: boolean;
@@ -257,7 +302,6 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
         if (thinkingDelta) {
           thinkingContent += thinkingDelta;
           if (!thinkingStartTime) {
-            // 首次进入思考块
             thinkingStartTime = Date.now();
             extra = { isThinking: true, thinkingStartTime };
           }
@@ -265,7 +309,6 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
 
         if (visibleDelta) {
           visibleContent += visibleDelta;
-          // 有可见内容且之前在思考 → 冻结计时
           if (thinkingStartTime && !thinkingPhaseEnded) {
             thinkingPhaseEnded = true;
             const elapsed = Date.now() - thinkingStartTime;
@@ -282,11 +325,10 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
         userContent,
         modelId,
         convId,
-        attachments,
+        requestOptions,
         {
           onChunk: (text) => {
             if (hasFieldLevelThinking) {
-              // Track 1 已激活，onChunk 只处理纯正文
               if (!thinkingPhaseEnded && thinkingStartTime) {
                 thinkingPhaseEnded = true;
                 const elapsed = Date.now() - thinkingStartTime;
@@ -299,12 +341,10 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
               return;
             }
 
-            // Track 2: 通过 StreamThinkingParser 实时分流
             const { visibleDelta, thinkingDelta } = tagParser.processChunk(text);
             handleParserOutput(visibleDelta, thinkingDelta);
           },
           onThinkingChunk: (text) => {
-            // Track 1: 字段级 thinking（reasoning_content）
             hasFieldLevelThinking = true;
             if (!thinkingStartTime) {
               thinkingStartTime = Date.now();
@@ -319,18 +359,15 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
         abortControllerRef.current!.signal
       );
 
-      // 流结束：flush 标签解析器缓冲区
       if (!hasFieldLevelThinking) {
         const { visibleDelta, thinkingDelta } = tagParser.flush();
         handleParserOutput(visibleDelta, thinkingDelta);
       }
 
-      // 流结束：若思考阶段仍未结束，冻结计时
       if (thinkingStartTime && !thinkingPhaseEnded) {
         const elapsed = Date.now() - thinkingStartTime;
         updateStore({ isThinking: false, thinkingElapsed: elapsed });
       } else if (thinkingContent && !thinkingPhaseEnded) {
-        // 安全兜底：确保 isThinking 被关闭
         updateStore({ isThinking: false });
       }
     },
@@ -350,19 +387,21 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      let convId = store.currentConversationId;
-      if (!convId) {
-        convId = await store.createConversation(store.selectedModelId);
-      }
-
-      // 提取附件（失败即中止发送，避免静默丢失）
       let attachments: AttachmentPayload[] = [];
       try {
-        attachments = await extractImageAttachments(appendMessage.content);
+        attachments = await extractImageAttachmentsFromMessage(appendMessage);
       } catch (error: unknown) {
         const errorMessage = error instanceof Error ? error.message : "图片附件处理失败，请重新选择后再试";
         toast.error(errorMessage);
         return;
+      }
+
+      let convId = store.currentConversationId;
+      if (!convId) {
+        convId = await store.createConversation(store.selectedModelId);
+        if (!convId) {
+          return;
+        }
       }
 
       const userMessageId = nanoid();
@@ -375,21 +414,28 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
 
       abortControllerRef.current = new AbortController();
       store.setIsStreaming(true);
+      let shouldRestoreMessages = false;
 
       try {
         await streamWithThinkingParse(
           content,
           store.selectedModelId,
           convId,
-          attachments.length > 0 ? attachments : undefined,
+          {
+            attachments: attachments.length > 0 ? attachments : undefined,
+          },
         );
       } catch (error: unknown) {
+        shouldRestoreMessages = true;
         if (!(error instanceof Error) || error.name !== "AbortError") {
           toast.error(error instanceof Error ? error.message : "聊天请求失败，请重试");
         }
       } finally {
         useChatStore.getState().setIsStreaming(false);
-        useChatStore.getState().fetchConversations();
+        if (shouldRestoreMessages) {
+          await useChatStore.getState().fetchMessages(convId);
+        }
+        await useChatStore.getState().fetchConversations();
       }
     },
     [streamWithThinkingParse]
@@ -400,14 +446,26 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
       const store = useChatStore.getState();
       const msgs = store.messages;
 
-      const parentIndex = msgs.findIndex((m) => m.id === parentId);
-      let userMsg: typeof msgs[0] | undefined;
-      if (parentIndex >= 0 && msgs[parentIndex].role === "user") {
-        userMsg = msgs[parentIndex];
+      const parentIndex = parentId ? msgs.findIndex((m) => m.id === parentId) : -1;
+      let targetUserIndex = -1;
+
+      if (parentIndex >= 0) {
+        for (let index = parentIndex; index >= 0; index -= 1) {
+          if (msgs[index].role === "user") {
+            targetUserIndex = index;
+            break;
+          }
+        }
       } else {
-        userMsg = [...msgs].reverse().find((m) => m.role === "user");
+        for (let index = msgs.length - 1; index >= 0; index -= 1) {
+          if (msgs[index].role === "user") {
+            targetUserIndex = index;
+            break;
+          }
+        }
       }
 
+      const userMsg = targetUserIndex >= 0 ? msgs[targetUserIndex] : undefined;
       if (!userMsg) {
         toast.error("找不到用户消息，无法重新生成");
         return;
@@ -418,25 +476,38 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      const trimIndex = parentIndex >= 0 ? parentIndex + 1 : msgs.length;
+      const trimIndex = targetUserIndex + 1;
       useChatStore.setState({ messages: msgs.slice(0, trimIndex) });
+
+      const reloadAttachments = (userMsg.attachments ?? []).filter(
+        (attachment): attachment is AttachmentPayload => attachment.type === "image"
+      );
 
       abortControllerRef.current = new AbortController();
       store.setIsStreaming(true);
+      let shouldRestoreMessages = false;
 
       try {
         await streamWithThinkingParse(
           userMsg.content,
           store.selectedModelId,
           store.currentConversationId,
+          {
+            attachments: reloadAttachments.length > 0 ? reloadAttachments : undefined,
+            regenerateMessageId: userMsg.id,
+          },
         );
       } catch (error: unknown) {
+        shouldRestoreMessages = true;
         if (!(error instanceof Error) || error.name !== "AbortError") {
           toast.error(error instanceof Error ? error.message : "重新生成失败");
         }
       } finally {
         useChatStore.getState().setIsStreaming(false);
-        useChatStore.getState().fetchConversations();
+        if (shouldRestoreMessages) {
+          await useChatStore.getState().fetchMessages(store.currentConversationId);
+        }
+        await useChatStore.getState().fetchConversations();
       }
     },
     [streamWithThinkingParse]
