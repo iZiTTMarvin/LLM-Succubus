@@ -20,6 +20,7 @@ from nanoid import generate as nanoid
 router = APIRouter(tags=["chat"])
 llm_service = LLMService()
 logger = logging.getLogger(__name__)
+IMAGE_ONLY_FALLBACK_PROMPT = "识别图片"
 
 VISION_ALLOWED_PATTERNS = (
     r"gpt-4o(?:[-.\w]+)?",
@@ -97,7 +98,8 @@ def _build_user_multimodal_content_from_attachments(text: str, attachments: list
     if not attachments:
         return text
 
-    content_blocks: list[dict] = [{"type": "text", "text": text}]
+    effective_text = text if text.strip() else IMAGE_ONLY_FALLBACK_PROMPT
+    content_blocks: list[dict] = [{"type": "text", "text": effective_text}]
     image_count = 0
 
     for att in attachments:
@@ -128,6 +130,18 @@ def _build_user_multimodal_content_from_attachments(text: str, attachments: list
 
 def _build_user_multimodal_content(text: str, attachments_json: str | None) -> str | list[dict]:
     return _build_user_multimodal_content_from_attachments(text, _parse_attachments_json(attachments_json))
+
+
+def _build_conversation_title(message: str, attachments: list[dict] | None) -> str:
+    trimmed_message = message.strip()
+    if trimmed_message:
+        return trimmed_message[:20] + "..." if len(trimmed_message) > 20 else trimmed_message
+
+    has_image_attachment = any(att.get("type") == "image" for att in attachments or [])
+    if has_image_attachment:
+        return "图片消息"
+
+    return "新对话"
 
 
 def _model_supports_image_input(model: dict) -> bool:
@@ -217,7 +231,7 @@ async def chat(request: ChatRequest, current_user: dict = Depends(get_current_us
 
     if not request.conversation_id:
         conv_id = nanoid()
-        title = request.message[:20] + "..." if len(request.message) > 20 else request.message
+        title = _build_conversation_title(request.message, request.attachments)
         await db.execute(
             "INSERT INTO conversations (id, user_id, title, model_id) VALUES (?, ?, ?, ?)",
             (conv_id, current_user["id"], title, request.model_id)
@@ -322,7 +336,8 @@ async def chat(request: ChatRequest, current_user: dict = Depends(get_current_us
                 yield chunk
         except Exception:
             logger.exception("chat stream failed")
-            yield "data: [ERROR] 服务暂时不可用，请稍后重试\n\n"
+            model_name = str(model.get("name") or "当前模型")
+            yield f"data: [ERROR] 模型 {model_name} 当前不可用，请稍后重试或切换其他模型\n\n"
 
         full_response = (
             f"<think>{accumulated_thinking}</think>{accumulated_content}"
@@ -344,7 +359,7 @@ async def chat(request: ChatRequest, current_user: dict = Depends(get_current_us
                 )
                 title_row = await cursor2.fetchone()
                 if title_row and title_row[0] == "新对话":
-                    new_title = title_source_message[:20] + ("..." if len(title_source_message) > 20 else "")
+                    new_title = _build_conversation_title(title_source_message, effective_attachments)
                     await db.execute(
                         "UPDATE conversations SET title = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
                         (new_title, request.conversation_id)

@@ -5,6 +5,7 @@ import {
   ComposerAttachments,
   UserMessageAttachments,
 } from "@/components/attachment";
+import { useComposerAttachmentLimit } from "@/components/useComposerAttachmentLimit";
 import { MarkdownText } from "@/components/markdown-text";
 import { ToolFallback } from "@/components/tool-fallback";
 import { TooltipIconButton } from "@/components/tooltip-icon-button";
@@ -14,6 +15,7 @@ import { WelcomeTypewriter } from "@/components/WelcomeTypewriter";
 import { ThinkingBlock } from "@/components/ThinkingBlock";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { getUserMessageLayout } from "@/lib/userMessageLayout";
 import { useChatStore } from "@/stores/chatStore";
 import {
   ActionBarMorePrimitive,
@@ -40,7 +42,7 @@ import {
   RefreshCwIcon,
   SquareIcon,
 } from "lucide-react";
-import type { FC } from "react";
+import type { FC, DragEvent } from "react";
 
 export const Thread: FC = () => {
   return (
@@ -135,12 +137,26 @@ const ThreadSuggestionItem: FC = () => {
 };
 
 const Composer: FC = () => {
+  const { addFilesWithLimit, handlePaste } = useComposerAttachmentLimit();
+
+  const handleDrop = async (event: DragEvent<HTMLDivElement>) => {
+    const files = Array.from(event.dataTransfer.files ?? []);
+    if (files.length === 0) {
+      return;
+    }
+
+    event.preventDefault();
+    await addFilesWithLimit(files);
+  };
+
   return (
     <ComposerPrimitive.Root className="aui-composer-root relative flex w-full flex-col">
       <ComposerPrimitive.AttachmentDropzone asChild>
         <div
           data-slot="composer-shell"
+          data-testid="composer-shell"
           className="flex w-full flex-col gap-2 rounded-(--composer-radius) border bg-background p-(--composer-padding) transition-shadow focus-within:border-ring/75 focus-within:ring-2 focus-within:ring-ring/20 data-[dragging=true]:border-ring data-[dragging=true]:border-dashed data-[dragging=true]:bg-accent/50"
+          onDrop={handleDrop}
         >
           <ComposerAttachments />
           <ComposerPrimitive.Input
@@ -149,6 +165,8 @@ const Composer: FC = () => {
             rows={1}
             autoFocus
             aria-label="Message input"
+            addAttachmentOnPaste={false}
+            onPaste={handlePaste}
           />
           <ComposerAction />
         </div>
@@ -317,21 +335,40 @@ const AssistantActionBar: FC = () => {
 };
 
 const UserMessage: FC = () => {
+  const content = useAuiState((s) =>
+    s.message.content
+      .filter((part) => part.type === "text")
+      .map((part) => (part.type === "text" ? part.text : ""))
+      .join("")
+  );
+  const attachmentCount = useAuiState((s) => s.message.attachments.length);
+  const layout = getUserMessageLayout({ content, attachmentCount });
+  const hasTextBubble = layout !== "attachments-only";
+
   return (
     <MessagePrimitive.Root
       className="aui-user-message-root fade-in slide-in-from-bottom-1 mx-auto grid w-full max-w-(--thread-max-width) animate-in auto-rows-auto grid-cols-[minmax(72px,1fr)_auto] content-start gap-y-2 px-2 py-3 duration-150 [&:where(>*)]:col-start-2"
       data-role="user"
+      data-layout={layout}
     >
-      <UserMessageAttachments />
+      {attachmentCount > 0 && <UserMessageAttachments />}
 
-      <div className="aui-user-message-content-wrapper relative col-start-2 min-w-0">
-        <div className="aui-user-message-content wrap-break-word rounded-2xl bg-muted px-4 py-2.5 text-foreground">
-          <MessagePrimitive.Parts />
+      {hasTextBubble && (
+        <div className="aui-user-message-content-wrapper relative col-start-2 min-w-0">
+          <div className="aui-user-message-content wrap-break-word rounded-2xl bg-muted px-4 py-2.5 text-foreground">
+            <MessagePrimitive.Parts />
+          </div>
+          <div className="aui-user-action-bar-wrapper absolute top-1/2 left-0 -translate-x-full -translate-y-1/2 pr-2">
+            <UserActionBar />
+          </div>
         </div>
-        <div className="aui-user-action-bar-wrapper absolute top-1/2 left-0 -translate-x-full -translate-y-1/2 pr-2">
+      )}
+
+      {!hasTextBubble && (
+        <div className="aui-user-action-bar-wrapper col-start-2 justify-self-end">
           <UserActionBar />
         </div>
-      </div>
+      )}
 
       <BranchPicker className="aui-user-branch-picker col-span-full col-start-1 row-start-3 -mr-1 justify-end" />
     </MessagePrimitive.Root>
@@ -339,6 +376,12 @@ const UserMessage: FC = () => {
 };
 
 const UserActionBar: FC = () => {
+  const canEdit = useAuiState((s) => s.thread.capabilities.edit);
+
+  if (!canEdit) {
+    return null;
+  }
+
   return (
     <ActionBarPrimitive.Root
       hideWhenRunning

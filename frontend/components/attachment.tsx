@@ -1,6 +1,6 @@
 "use client";
 
-import { PropsWithChildren, useEffect, useState, type FC } from "react";
+import { PropsWithChildren, useEffect, useRef, useState, type ChangeEvent, type FC } from "react";
 import { XIcon, PlusIcon, FileText } from "lucide-react";
 import {
   AttachmentPrimitive,
@@ -24,6 +24,8 @@ import {
 import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
 import { TooltipIconButton } from "@/components/tooltip-icon-button";
 import { cn } from "@/lib/utils";
+import { getAttachmentGridClassName } from "@/lib/userMessageLayout";
+import { useComposerAttachmentLimit } from "@/components/useComposerAttachmentLimit";
 
 const useFileSrc = (file: File | undefined) => {
   const [src, setSrc] = useState<string | undefined>(undefined);
@@ -154,7 +156,12 @@ const AttachmentUI: FC = () => {
         <AttachmentPreviewDialog>
           <TooltipTrigger asChild>
             <div
-              className="aui-attachment-tile size-14 cursor-pointer overflow-hidden rounded-[calc(var(--composer-radius)-var(--composer-padding))] border bg-muted transition-opacity hover:opacity-75"
+              className={cn(
+                "aui-attachment-tile cursor-pointer overflow-hidden border bg-muted transition-opacity hover:opacity-75",
+                isComposer
+                  ? "size-14 rounded-[calc(var(--composer-radius)-var(--composer-padding))]"
+                  : "aspect-square w-full max-w-44 rounded-2xl justify-self-end",
+              )}
               role="button"
               aria-label={`${typeLabel} attachment`}
             >
@@ -186,8 +193,16 @@ const AttachmentRemove: FC = () => {
 };
 
 export const UserMessageAttachments: FC = () => {
+  const attachmentCount = useAuiState((s) => s.message.attachments.length);
+
   return (
-    <div className="aui-user-message-attachments-end col-span-full col-start-1 row-start-1 flex w-full flex-row justify-end gap-2">
+    <div
+      className={cn(
+        "aui-user-message-attachments-end col-span-full col-start-1 row-start-1 grid w-full justify-end gap-2",
+        getAttachmentGridClassName(attachmentCount),
+      )}
+      data-attachment-count={attachmentCount}
+    >
       <MessagePrimitive.Attachments>
         {() => <AttachmentUI />}
       </MessagePrimitive.Attachments>
@@ -206,8 +221,29 @@ export const ComposerAttachments: FC = () => {
 };
 
 export const ComposerAddAttachment: FC = () => {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const { addFilesWithLimit } = useComposerAttachmentLimit();
+
+  const handleChange = async (event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? []);
+    if (files.length === 0) {
+      return;
+    }
+
+    await addFilesWithLimit(files);
+    event.target.value = "";
+  };
+
   return (
-    <ComposerPrimitive.AddAttachment asChild>
+    <>
+      <input
+        ref={inputRef}
+        type="file"
+        multiple
+        className="sr-only"
+        aria-label="Add Attachment"
+        onChange={handleChange}
+      />
       <TooltipIconButton
         tooltip="Add Attachment"
         side="bottom"
@@ -215,9 +251,10 @@ export const ComposerAddAttachment: FC = () => {
         size="icon"
         className="aui-composer-add-attachment size-8 rounded-full p-1 font-semibold text-xs hover:bg-muted-foreground/15 dark:border-muted-foreground/15 dark:hover:bg-muted-foreground/30"
         aria-label="Add Attachment"
+        onClick={() => inputRef.current?.click()}
       >
         <PlusIcon className="aui-attachment-add-icon size-5 stroke-[1.5px]" />
       </TooltipIconButton>
-    </ComposerPrimitive.AddAttachment>
+    </>
   );
 };

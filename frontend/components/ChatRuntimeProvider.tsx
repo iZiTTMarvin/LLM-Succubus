@@ -18,10 +18,20 @@ import { parseThinkingFromText, StreamThinkingParser } from "@/lib/parseThinking
 import {
   getImageDataBase64FromAttachmentContent,
   getImageDataBase64FromSource,
+  getImageMimeTypeFromName,
   isRemoteHttpUrl,
 } from "@/lib/utils";
 
 type AttachmentPayload = { type: "image"; name: string; data_b64: string };
+
+type RuntimeImageAttachment = {
+  id: string;
+  type: "image";
+  name: string;
+  contentType: string;
+  content: Array<{ type: "image"; image: string }>;
+  status: { type: "complete" };
+};
 
 type ImageLikeObject = {
   data_b64?: unknown;
@@ -213,6 +223,29 @@ async function extractImageAttachmentsFromMessage(message: AppendMessage): Promi
  * 对 assistant 消息：若 content 含 <think> 标签（DB 历史消息），一次性解析并移除
  * 若已由流式解析分离（thinkingContent 存在），content 已是纯可见内容，直接用
  */
+function buildRuntimeImageAttachments(
+  attachments?: Array<{ type: "image" | "file"; name: string; data_b64: string }>
+): RuntimeImageAttachment[] | undefined {
+  const imageAttachments =
+    attachments
+      ?.filter((attachment): attachment is AttachmentPayload => attachment.type === "image")
+      .map((attachment, index) => ({
+        id: `img-${index}-${attachment.name}`,
+        type: "image" as const,
+        name: attachment.name,
+        contentType: getImageMimeTypeFromName(attachment.name),
+        content: [
+          {
+            type: "image" as const,
+            image: `data:${getImageMimeTypeFromName(attachment.name)};base64,${attachment.data_b64}`,
+          },
+        ],
+        status: { type: "complete" as const },
+      })) ?? [];
+
+  return imageAttachments.length > 0 ? imageAttachments : undefined;
+}
+
 function convertMessage(message: {
   id: string;
   role: "user" | "assistant";
@@ -220,6 +253,8 @@ function convertMessage(message: {
   thinkingContent?: string;
   attachments?: Array<{ type: "image" | "file"; name: string; data_b64: string }>;
 }): ThreadMessageLike {
+  const runtimeAttachments = buildRuntimeImageAttachments(message.attachments);
+
   if (message.role === "assistant") {
     const hasThinkTag = /<think>/i.test(message.content);
     if (hasThinkTag && !message.thinkingContent) {
@@ -228,6 +263,7 @@ function convertMessage(message: {
         id: message.id,
         role: message.role,
         content: [{ type: "text", text: parsed.visibleContent }],
+        attachments: runtimeAttachments,
       };
     }
   }
@@ -235,6 +271,7 @@ function convertMessage(message: {
     id: message.id,
     role: message.role,
     content: [{ type: "text", text: message.content }],
+    attachments: runtimeAttachments,
   };
 }
 
@@ -379,8 +416,7 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
       const store = useChatStore.getState();
 
       const textPart = appendMessage.content.find((p) => p.type === "text");
-      if (!textPart || textPart.type !== "text") return;
-      const content = textPart.text;
+      const content = textPart && textPart.type === "text" ? textPart.text : "";
 
       if (!store.selectedModelId) {
         toast.error("请先选择一个模型");
@@ -393,6 +429,10 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
       } catch (error: unknown) {
         const errorMessage = error instanceof Error ? error.message : "图片附件处理失败，请重新选择后再试";
         toast.error(errorMessage);
+        return;
+      }
+
+      if (!content.trim() && attachments.length === 0) {
         return;
       }
 
