@@ -3,6 +3,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { toast } from 'sonner';
+import { parseThinkingFromText } from '@/lib/parseThinking';
 
 // 用户类型
 interface User {
@@ -33,6 +34,14 @@ interface Message {
   id: string;
   role: 'user' | 'assistant';
   content: string;
+  /** 思考块内容（从 <think> 标签中提取） */
+  thinkingContent?: string;
+  /** 当前消息是否处于思考阶段（消息级，非线程级） */
+  isThinking?: boolean;
+  /** 思考开始时间戳 (ms) */
+  thinkingStartTime?: number;
+  /** 思考耗时 (ms)，思考结束后冻结 */
+  thinkingElapsed?: number | null;
   attachments?: Attachment[];
   created_at?: string;
 }
@@ -289,7 +298,19 @@ export const useChatStore = create<ChatStore>()(
             headers: { 'Authorization': `Bearer ${token}` },
           });
           if (res.ok) {
-            const messages = await res.json();
+            const rawMessages = await res.json();
+            // 解析 assistant 消息中的 <think> 标签，填充 thinkingContent
+            const messages = rawMessages.map((msg: Message) => {
+              if (msg.role === 'assistant' && /<think>/i.test(msg.content)) {
+                const parsed = parseThinkingFromText(msg.content);
+                return {
+                  ...msg,
+                  content: parsed.visibleContent,
+                  thinkingContent: parsed.thinkingContent || undefined,
+                };
+              }
+              return msg;
+            });
             set({ messages });
           }
         } catch (e) {

@@ -14,18 +14,13 @@ import { useChatStore } from "@/stores/chatStore";
 import { streamChat } from "@/services/api";
 import { nanoid } from "nanoid";
 import { toast } from "sonner";
+import { parseThinkingFromText, StreamThinkingParser } from "@/lib/parseThinking";
 
-/**
- * 将 File 对象转换为 Base64 字符串（不含 data: 前缀）
- * @param file - 要转换的文件
- * @returns Base64 编码字符串
- */
 function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
       const result = reader.result as string;
-      // 移除 "data:image/png;base64," 前缀，只保留纯 Base64
       const base64 = result.split(',')[1] || result;
       resolve(base64);
     };
@@ -35,16 +30,29 @@ function fileToBase64(file: File): Promise<string> {
 }
 
 /**
- * 将 Zustand store 中的 Message 转换为 assistant-ui 的 ThreadMessageLike 格式
- * @param message - Zustand store 中的消息对象
- * @returns assistant-ui 兼容的消息格式
+ * 将 store Message 转换为 assistant-ui ThreadMessageLike
+ * 对 assistant 消息：若 content 含 <think> 标签（DB 历史消息），一次性解析并移除
+ * 若已由流式解析分离（thinkingContent 存在），content 已是纯可见内容，直接用
  */
 function convertMessage(message: {
   id: string;
   role: "user" | "assistant";
   content: string;
+  thinkingContent?: string;
   attachments?: Array<{ type: "image" | "file"; name: string; data_b64: string }>;
 }): ThreadMessageLike {
+  if (message.role === "assistant") {
+    // 历史消息从 DB 加载时，content 仍含 <think> 标签，需要解析
+    const hasThinkTag = /<think>/i.test(message.content);
+    if (hasThinkTag && !message.thinkingContent) {
+      const parsed = parseThinkingFromText(message.content);
+      return {
+        id: message.id,
+        role: message.role,
+        content: [{ type: "text", text: parsed.visibleContent }],
+      };
+    }
+  }
   return {
     id: message.id,
     role: message.role,
@@ -52,32 +60,162 @@ function convertMessage(message: {
   };
 }
 
-/**
- * ChatRuntimeProvider - 将 Zustand chatStore 桥接到 @assistant-ui/react 的 runtime
- *
- * 职责：
- * - 通过 useExternalStoreRuntime 将 store 消息状态映射为 assistant-ui runtime
- * - 处理 onNew（用户发送消息）→ SSE 流式调用 FastAPI 后端
- * - 处理 onCancel（用户取消生成）→ AbortController 取消
- * - 用 AssistantRuntimeProvider 包裹子组件
- */
 export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
   const messages = useChatStore((s) => s.messages);
   const isStreaming = useChatStore((s) => s.isStreaming);
-  const selectedModelId = useChatStore((s) => s.selectedModelId);
-  const currentConversationId = useChatStore((s) => s.currentConversationId);
 
   const abortControllerRef = useRef<AbortController | null>(null);
 
   /**
-   * 用户发送新消息时的回调
-   * 触发流程：添加用户消息 → 创建对话（如需要） → SSE 流式请求 → 更新助手消息
+   * 流式请求核心 — 双轨兼容解析
+   *
+   * Track 1（字段级）：后端 JSON SSE 已区分 type:"thinking" / type:"text"，
+   *   api.ts 通过 onThinkingChunk / onChunk 分发，这里直接追加。
+   * Track 2（标签级 fallback）：若整个流中未收到任何 thinking 事件，
+   *   流结束后对累积的 content 执行 parseThinkingFromText 提取 <think> 标签。
    */
+  const streamWithThinkingParse = useCallback(
+    async (
+      userContent: string,
+      modelId: string,
+      convId: string,
+      attachments?: Array<{ type: string; name: string; data_b64: string }>,
+    ) => {
+      const assistantMessageId = nanoid();
+      useChatStore.getState().addMessage({
+        id: assistantMessageId,
+        role: "assistant",
+        content: "",
+        thinkingContent: undefined,
+        isThinking: false,
+        thinkingStartTime: undefined,
+        thinkingElapsed: undefined,
+      });
+
+      let visibleContent = "";
+      let thinkingContent = "";
+      let hasFieldLevelThinking = false;
+      let thinkingStartTime: number | null = null;
+      let thinkingPhaseEnded = false;
+
+      // Track 2: 实时标签解析器（处理 <think> 嵌入在 content 中的情况）
+      const tagParser = new StreamThinkingParser();
+
+      // 更新 store 的辅助函数
+      const updateStore = (extra?: Partial<{
+        isThinking: boolean;
+        thinkingStartTime: number;
+        thinkingElapsed: number | null;
+      }>) => {
+        useChatStore.setState((state) => ({
+          messages: state.messages.map((msg) =>
+            msg.id === assistantMessageId
+              ? {
+                  ...msg,
+                  content: visibleContent,
+                  thinkingContent: thinkingContent || undefined,
+                  ...extra,
+                }
+              : msg
+          ),
+        }));
+      };
+
+      // 处理 parser 输出的通用逻辑（Track 2 标签级）
+      const handleParserOutput = (visibleDelta: string, thinkingDelta: string) => {
+        let extra: Partial<{
+          isThinking: boolean;
+          thinkingStartTime: number;
+          thinkingElapsed: number | null;
+        }> | undefined;
+
+        if (thinkingDelta) {
+          thinkingContent += thinkingDelta;
+          if (!thinkingStartTime) {
+            // 首次进入思考块
+            thinkingStartTime = Date.now();
+            extra = { isThinking: true, thinkingStartTime };
+          }
+        }
+
+        if (visibleDelta) {
+          visibleContent += visibleDelta;
+          // 有可见内容且之前在思考 → 冻结计时
+          if (thinkingStartTime && !thinkingPhaseEnded) {
+            thinkingPhaseEnded = true;
+            const elapsed = Date.now() - thinkingStartTime;
+            extra = { ...extra, isThinking: false, thinkingElapsed: elapsed };
+          }
+        }
+
+        if (thinkingDelta || visibleDelta) {
+          updateStore(extra);
+        }
+      };
+
+      await streamChat(
+        userContent,
+        modelId,
+        convId,
+        attachments,
+        {
+          onChunk: (text) => {
+            if (hasFieldLevelThinking) {
+              // Track 1 已激活，onChunk 只处理纯正文
+              if (!thinkingPhaseEnded && thinkingStartTime) {
+                thinkingPhaseEnded = true;
+                const elapsed = Date.now() - thinkingStartTime;
+                visibleContent += text;
+                updateStore({ isThinking: false, thinkingElapsed: elapsed });
+                return;
+              }
+              visibleContent += text;
+              updateStore();
+              return;
+            }
+
+            // Track 2: 通过 StreamThinkingParser 实时分流
+            const { visibleDelta, thinkingDelta } = tagParser.processChunk(text);
+            handleParserOutput(visibleDelta, thinkingDelta);
+          },
+          onThinkingChunk: (text) => {
+            // Track 1: 字段级 thinking（reasoning_content）
+            hasFieldLevelThinking = true;
+            if (!thinkingStartTime) {
+              thinkingStartTime = Date.now();
+              thinkingContent += text;
+              updateStore({ isThinking: true, thinkingStartTime });
+              return;
+            }
+            thinkingContent += text;
+            updateStore();
+          },
+        },
+        abortControllerRef.current!.signal
+      );
+
+      // 流结束：flush 标签解析器缓冲区
+      if (!hasFieldLevelThinking) {
+        const { visibleDelta, thinkingDelta } = tagParser.flush();
+        handleParserOutput(visibleDelta, thinkingDelta);
+      }
+
+      // 流结束：若思考阶段仍未结束，冻结计时
+      if (thinkingStartTime && !thinkingPhaseEnded) {
+        const elapsed = Date.now() - thinkingStartTime;
+        updateStore({ isThinking: false, thinkingElapsed: elapsed });
+      } else if (thinkingContent && !thinkingPhaseEnded) {
+        // 安全兜底：确保 isThinking 被关闭
+        updateStore({ isThinking: false });
+      }
+    },
+    []
+  );
+
   const onNew = useCallback(
     async (appendMessage: AppendMessage) => {
       const store = useChatStore.getState();
 
-      // 提取文本内容
       const textPart = appendMessage.content.find((p) => p.type === "text");
       if (!textPart || textPart.type !== "text") return;
       const content = textPart.text;
@@ -87,68 +225,40 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      // 如果没有对话，创建一个
       let convId = store.currentConversationId;
       if (!convId) {
         convId = await store.createConversation(store.selectedModelId);
       }
 
-      // 提取附件：从 appendMessage 中获取 image parts 和 file attachments
+      // 提取附件
       const attachments: Array<{ type: string; name: string; data_b64: string }> = [];
       for (const part of appendMessage.content) {
         if (part.type === "image") {
           const imgData = (part as any).image;
-          // image part 可能是 File 对象或 URL 字符串
-          if (imgData && typeof imgData === "object" && typeof imgData.name === "string" && typeof imgData.size === "number") {
+          if (imgData && typeof imgData === "object" && typeof imgData.name === "string") {
             const b64 = await fileToBase64(imgData as File);
             attachments.push({ type: "image", name: imgData.name || "image.png", data_b64: b64 });
           }
         }
       }
 
-      // 添加用户消息到 store
       const userMessageId = nanoid();
       store.addMessage({
         id: userMessageId,
         role: "user",
         content,
-        attachments: attachments.length > 0 ? attachments as any : undefined,
+        attachments: attachments.length > 0 ? (attachments as any) : undefined,
       });
 
-      // 创建 AbortController 用于取消
       abortControllerRef.current = new AbortController();
       store.setIsStreaming(true);
 
       try {
-        // 创建空的助手消息用于流式更新
-        const assistantMessageId = nanoid();
-        store.addMessage({
-          id: assistantMessageId,
-          role: "assistant",
-          content: "",
-        });
-
-        let fullContent = "";
-
-        await streamChat(
+        await streamWithThinkingParse(
           content,
           store.selectedModelId,
           convId,
           attachments.length > 0 ? attachments : undefined,
-          {
-            onChunk: (chunk) => {
-              fullContent += chunk;
-              // 实时更新助手消息内容
-              useChatStore.setState((state) => ({
-                messages: state.messages.map((msg) =>
-                  msg.id === assistantMessageId
-                    ? { ...msg, content: fullContent }
-                    : msg
-                ),
-              }));
-            },
-          },
-          abortControllerRef.current.signal
         );
       } catch (error: any) {
         if (error.name !== "AbortError") {
@@ -156,26 +266,18 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
         }
       } finally {
         useChatStore.getState().setIsStreaming(false);
-        // 流完成后刷新对话列表（更新标题等）
         useChatStore.getState().fetchConversations();
       }
     },
-    [] // 无需外部依赖，所有状态通过 useChatStore.getState() 获取
+    [streamWithThinkingParse]
   );
 
-  /**
-   * 用户点击 Refresh 按钮时的回调（重新生成 assistant 回复）
-   * 逻辑：移除最后一条 assistant 消息，用最后一条 user 消息内容重新请求
-   * @param parentId - 要重新生成的消息的父消息 ID
-   */
   const onReload = useCallback(
     async (parentId: string | null) => {
       const store = useChatStore.getState();
       const msgs = store.messages;
 
-      // 找到 parentId 对应的 user 消息
       const parentIndex = msgs.findIndex((m) => m.id === parentId);
-      // 回退方案：如果找不到 parentId，取最后一条 user 消息
       let userMsg: typeof msgs[0] | undefined;
       if (parentIndex >= 0 && msgs[parentIndex].role === "user") {
         userMsg = msgs[parentIndex];
@@ -193,44 +295,17 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
         return;
       }
 
-      // 移除 parentId 之后的所有消息（即要重新生成的 assistant 消息）
       const trimIndex = parentIndex >= 0 ? parentIndex + 1 : msgs.length;
-      useChatStore.setState({
-        messages: msgs.slice(0, trimIndex),
-      });
+      useChatStore.setState({ messages: msgs.slice(0, trimIndex) });
 
-      // 重新发送请求
       abortControllerRef.current = new AbortController();
       store.setIsStreaming(true);
 
       try {
-        const assistantMessageId = nanoid();
-        useChatStore.getState().addMessage({
-          id: assistantMessageId,
-          role: "assistant",
-          content: "",
-        });
-
-        let fullContent = "";
-
-        await streamChat(
+        await streamWithThinkingParse(
           userMsg.content,
           store.selectedModelId,
           store.currentConversationId,
-          undefined,
-          {
-            onChunk: (chunk) => {
-              fullContent += chunk;
-              useChatStore.setState((state) => ({
-                messages: state.messages.map((msg) =>
-                  msg.id === assistantMessageId
-                    ? { ...msg, content: fullContent }
-                    : msg
-                ),
-              }));
-            },
-          },
-          abortControllerRef.current.signal
         );
       } catch (error: any) {
         if (error.name !== "AbortError") {
@@ -241,13 +316,9 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
         useChatStore.getState().fetchConversations();
       }
     },
-    []
+    [streamWithThinkingParse]
   );
 
-  /**
-   * 用户取消生成时的回调
-   * 通过 AbortController 中断 SSE 连接
-   */
   const onCancel = useCallback(async () => {
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();

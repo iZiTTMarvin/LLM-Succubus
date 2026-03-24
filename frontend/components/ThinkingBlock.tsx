@@ -5,46 +5,64 @@ import { ChevronDownIcon, BrainIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 
 /**
- * ThinkingBlock — 思考块组件（保留供未来真思考模型使用）
+ * ThinkingBlock — 思考块组件
  *
- * 在 assistant 消息回答前显示「思考中」状态：
- * - 呼吸渐变动画标题
- * - 实时计时器（MM:SS 格式）
- * - 思考结束后折叠为摘要头部（可展开）
+ * 显示 LLM 的思考过程（从 <think> 标签中提取）：
+ * - 流式输出时：显示「思考中」动画 + 实时计时器（基于 thinkingStartTime）
+ * - 思考结束后：折叠为摘要头部，显示冻结的 thinkingElapsed
+ * - 历史消息（无计时数据）：显示「已深度思考」不带计时
  *
- * 通过 props 驱动，不依赖 chatStore。当前未在 thread.tsx 中渲染。
- * 未来接入真思考模型（如 DeepSeek R1）时，重新在 thread.tsx 中集成并传入 props。
+ * 关键设计：isThinking 是消息级状态（非线程级），每条消息独立
  */
 interface ThinkingBlockProps {
-  /** 是否正在思考 */
+  /** 当前消息是否处于思考阶段（消息级） */
   isThinking: boolean;
-  /** 思考开始时间戳（ms） */
-  thinkingStartTime: number | null;
+  /** 思考内容文本 */
+  thinkingContent: string;
+  /** 思考开始时间戳 (ms)，用于实时计时 */
+  thinkingStartTime?: number | null;
+  /** 思考耗时 (ms)，冻结后不再变化；null 表示 fallback 无法计时 */
+  thinkingElapsed?: number | null;
 }
 
-export const ThinkingBlock: FC<ThinkingBlockProps> = ({ isThinking, thinkingStartTime }) => {
-
-  // 计时器状态
-  const [elapsed, setElapsed] = useState(0);
-  // 思考是否曾经激活过（用于控制折叠态显示）
-  const [wasThinking, setWasThinking] = useState(false);
-  // 折叠状态（思考结束后是否展开摘要）
+export const ThinkingBlock: FC<ThinkingBlockProps> = ({
+  isThinking,
+  thinkingContent,
+  thinkingStartTime,
+  thinkingElapsed,
+}) => {
+  // 实时计时：仅在 isThinking=true 时驱动重渲染
+  const [now, setNow] = useState(Date.now());
+  // 折叠状态（思考结束后是否展开内容）
   const [collapsed, setCollapsed] = useState(true);
 
-  // 计时器：每 100ms 更新一次
   useEffect(() => {
-    if (!isThinking || !thinkingStartTime) {
-      return;
-    }
-    setWasThinking(true);
-    setCollapsed(true);
+    if (!isThinking) return;
 
+    // 立即刷新一次
+    setNow(Date.now());
     const timer = setInterval(() => {
-      setElapsed(Date.now() - thinkingStartTime);
+      setNow(Date.now());
     }, 100);
 
     return () => clearInterval(timer);
-  }, [isThinking, thinkingStartTime]);
+  }, [isThinking]);
+
+  // 计算显示时间
+  const getDisplayElapsed = (): number | null => {
+    if (isThinking && thinkingStartTime) {
+      // 实时计算
+      return now - thinkingStartTime;
+    }
+    if (!isThinking && thinkingElapsed !== undefined && thinkingElapsed !== null) {
+      // 冻结值
+      return thinkingElapsed;
+    }
+    // 历史消息 fallback 或无计时数据
+    return null;
+  };
+
+  const displayElapsed = getDisplayElapsed();
 
   // 格式化计时：MM:SS
   const formatTime = (ms: number): string => {
@@ -54,8 +72,8 @@ export const ThinkingBlock: FC<ThinkingBlockProps> = ({ isThinking, thinkingStar
     return `${minutes.toString().padStart(2, "0")}:${seconds.toString().padStart(2, "0")}`;
   };
 
-  // 如果从未进入思考阶段，不渲染
-  if (!wasThinking && !isThinking) return null;
+  // 如果没有思考内容且不在思考中，不渲染
+  if (!thinkingContent && !isThinking) return null;
 
   // 正在思考：显示动画态
   if (isThinking) {
@@ -71,15 +89,23 @@ export const ThinkingBlock: FC<ThinkingBlockProps> = ({ isThinking, thinkingStar
             <span className="thinking-dot-char">.</span>
             <span className="thinking-dot-char">.</span>
           </span>
-          <span className="ml-auto text-xs font-mono text-muted-foreground/60 tabular-nums">
-            {formatTime(elapsed)}
-          </span>
+          {displayElapsed !== null && (
+            <span className="ml-auto text-xs font-mono text-muted-foreground/60 tabular-nums">
+              {formatTime(displayElapsed)}
+            </span>
+          )}
         </div>
+        {/* 流式输出时实时显示思考内容（可选，默认折叠） */}
+        {thinkingContent && !collapsed && (
+          <div className="mt-2 pt-2 border-t border-border/30 text-xs text-muted-foreground/70 whitespace-pre-wrap max-h-40 overflow-y-auto">
+            {thinkingContent}
+          </div>
+        )}
       </div>
     );
   }
 
-  // 思考已结束：折叠态摘要
+  // 思考已结束：折叠态摘要（可展开查看完整思考内容）
   return (
     <div
       className={cn(
@@ -93,7 +119,9 @@ export const ThinkingBlock: FC<ThinkingBlockProps> = ({ isThinking, thinkingStar
       >
         <BrainIcon className="size-3.5 text-muted-foreground/50" />
         <span className="text-xs text-muted-foreground/60">
-          已思考 {formatTime(elapsed)}
+          {displayElapsed !== null
+            ? `已思考 ${formatTime(displayElapsed)}`
+            : "已深度思考"}
         </span>
         <ChevronDownIcon
           className={cn(
@@ -102,6 +130,12 @@ export const ThinkingBlock: FC<ThinkingBlockProps> = ({ isThinking, thinkingStar
           )}
         />
       </button>
+      {/* 展开后显示完整思考内容 */}
+      {!collapsed && thinkingContent && (
+        <div className="mt-2 pt-2 border-t border-border/30 text-xs text-muted-foreground/70 whitespace-pre-wrap max-h-60 overflow-y-auto">
+          {thinkingContent}
+        </div>
+      )}
     </div>
   );
 };

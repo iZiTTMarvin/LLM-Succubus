@@ -11,8 +11,10 @@ import { TooltipIconButton } from "@/components/tooltip-icon-button";
 import { TypingIndicator } from "@/components/TypingIndicator";
 import { LoadingOrb } from "@/components/LoadingOrb";
 import { WelcomeTypewriter } from "@/components/WelcomeTypewriter";
+import { ThinkingBlock } from "@/components/ThinkingBlock";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { useChatStore } from "@/stores/chatStore";
 import {
   ActionBarMorePrimitive,
   ActionBarPrimitive,
@@ -204,16 +206,45 @@ const MessageError: FC = () => {
 };
 
 const AssistantMessage: FC = () => {
+  const messageId = useAuiState((s) => s.message.id);
+  const isRunning = useAuiState((s) => s.thread.isRunning);
+
+  // 从 chatStore 中获取当前消息的思考状态（消息级，非线程级）
+  const messages = useChatStore((s) => s.messages);
+  const currentMessage = messages.find((m) => m.id === messageId);
+  const thinkingContent = currentMessage?.thinkingContent || "";
+  const isThinking = currentMessage?.isThinking ?? false;
+  const thinkingStartTime = currentMessage?.thinkingStartTime ?? null;
+  const thinkingElapsed = currentMessage?.thinkingElapsed;
+  const contentLength = currentMessage?.content?.length ?? 0;
+
+  // 只有当 thinkingContent 非空或正在思考时才显示思考块
+  const hasThinking = thinkingContent.length > 0 || isThinking;
+
+  // 仅最后一条消息才显示流式指示器（LoadingOrb / TypingIndicator）
+  const isLastMessage = messages.length > 0 && messages[messages.length - 1].id === messageId;
+  const isCurrentlyStreaming = isRunning && isLastMessage;
+
   return (
     <MessagePrimitive.Root
       className="aui-assistant-message-root fade-in slide-in-from-bottom-1 relative mx-auto w-full max-w-(--thread-max-width) animate-in py-3 duration-150"
       data-role="assistant"
     >
       <div className="aui-assistant-message-content wrap-break-word px-2 text-foreground leading-relaxed">
-        {/* 加载态圆球：流式输出中且 content 为空时显示 */}
-        <AuiIf condition={(s) => s.thread.isRunning && s.message.content.length === 0}>
+        {/* 思考块：显示 <think> 标签中的思考过程 */}
+        {hasThinking && (
+          <ThinkingBlock
+            isThinking={isThinking}
+            thinkingContent={thinkingContent}
+            thinkingStartTime={thinkingStartTime}
+            thinkingElapsed={thinkingElapsed}
+          />
+        )}
+
+        {/* 加载态圆球：仅最后一条消息 + 流式中 + 无内容 + 非思考态 */}
+        {isCurrentlyStreaming && contentLength === 0 && !isThinking && (
           <LoadingOrb />
-        </AuiIf>
+        )}
         <MessagePrimitive.Parts>
           {({ part }) => {
             if (part.type === "text") return <MarkdownText />;
@@ -222,10 +253,10 @@ const AssistantMessage: FC = () => {
             return null;
           }}
         </MessagePrimitive.Parts>
-        {/* 流式输出时显示打字指示器 */}
-        <AuiIf condition={(s) => s.thread.isRunning && s.message.content.length > 0}>
+        {/* 打字指示器：仅最后一条消息 + 流式中 + 有内容 */}
+        {isCurrentlyStreaming && contentLength > 0 && (
           <TypingIndicator />
-        </AuiIf>
+        )}
         <MessageError />
       </div>
 

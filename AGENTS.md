@@ -169,6 +169,12 @@ LLM聊天平台/
 - **效果**: Ctrl+V 粘贴、拖拽、文件选择器均自动限制类型
 - **状态**: 已完成（2026-03-24）
 
+### AD-014: 双轨兼容流式解析（思考块修复）
+- **问题**: 后端只提取 `delta.content`，丢弃 `delta.reasoning_content`，导致推理模型的思考内容和正文全部粘连
+- **方案**: 后端 SSE 改为 JSON 格式 `{"type":"thinking"|"text","text":"..."}`，提取 `reasoning_content` 字段；前端 `api.ts` 双回调分发；`ChatRuntimeProvider` 字段级优先 + 标签级 fallback
+- **DB 兼容**: 思考内容以 `<think>` 标签包裹存入 DB，历史消息 `parseThinkingFromText` 解析
+- **状态**: 已完成（2026-03-24）
+
 ---
 
 ## 五、实现进度

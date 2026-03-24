@@ -1,8 +1,14 @@
 """LLM Service - Multi-model LLM client factory with streaming support."""
 
+import json
 import os
 from openai import AsyncOpenAI
 from anthropic import AsyncAnthropic
+
+
+def _make_event(type_: str, text: str) -> str:
+    """Build a JSON SSE data line."""
+    return f"data: {json.dumps({'type': type_, 'text': text}, ensure_ascii=False)}\n\n"
 
 
 class LLMService:
@@ -14,12 +20,12 @@ class LLMService:
     def get_client(self, provider: str, api_key: str, api_url: str | None = None):
         """
         Get or create an LLM client for the specified provider.
-        
+
         Args:
             provider: LLM provider ("openai", "custom", or "anthropic")
             api_key: API key for authentication
             api_url: Optional custom API URL
-            
+
         Returns:
             Async client instance for the provider
         """
@@ -31,39 +37,53 @@ class LLMService:
                 self.clients[key] = AsyncAnthropic(api_key=api_key, base_url=api_url or None)
         return self.clients[key]
 
-    async def stream_chat(self, provider: str, api_key: str, api_url: str | None, model_id: str, messages: list[dict]):
+    async def stream_chat(
+        self,
+        provider: str,
+        api_key: str,
+        api_url: str | None,
+        model_id: str,
+        messages: list[dict],
+    ):
         """
         Stream chat completions from the specified LLM provider.
-        
-        Args:
-            provider: LLM provider ("openai", "custom", or "anthropic")
-            api_key: API key for authentication
-            api_url: Optional custom API URL
-            model_id: Model identifier to use
-            messages: List of message dicts with "role" and "content"
-            
-        Yields:
-            SSE-formatted data chunks
+
+        Yields JSON-structured SSE events:
+          data: {"type": "thinking", "text": "..."}  — reasoning content
+          data: {"type": "text",    "text": "..."}  — normal content
+          data: [DONE]
+
+        For Anthropic, plain text is yielded as type=text (no reasoning support yet).
         """
         client = self.get_client(provider, api_key, api_url)
-        
+
         if provider == "anthropic":
             async with client.messages.stream(
                 model=model_id,
                 max_tokens=4096,
-                messages=messages
+                messages=messages,
             ) as stream:
                 async for text in stream.text_stream:
-                    yield f"data: {text}\n\n"
+                    yield _make_event("text", text)
         else:
-            # 使用 .create(stream=True) 标准流式调用，而非 .stream() 辅助方法
+            # OpenAI-compatible: extract both reasoning_content and content
             stream = await client.chat.completions.create(
                 model=model_id,
                 messages=messages,
-                stream=True
+                stream=True,
             )
             async for chunk in stream:
-                if chunk.choices and chunk.choices[0].delta.content:
-                    yield f"data: {chunk.choices[0].delta.content}\n\n"
-        
+                if not chunk.choices:
+                    continue
+                delta = chunk.choices[0].delta
+
+                # Reasoning content (DeepSeek R1, Grok, etc.)
+                reasoning = getattr(delta, "reasoning_content", None)
+                if reasoning:
+                    yield _make_event("thinking", reasoning)
+
+                # Normal content
+                if delta.content:
+                    yield _make_event("text", delta.content)
+
         yield "data: [DONE]\n\n"

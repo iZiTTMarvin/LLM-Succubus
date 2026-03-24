@@ -20,6 +20,8 @@ function getAuthHeaders(): HeadersInit {
 export interface StreamChatCallbacks {
   /** 接收正式回答数据块的回调 */
   onChunk: (content: string) => void;
+  /** 接收思考内容数据块的回调（reasoning_content 字段级分离） */
+  onThinkingChunk?: (content: string) => void;
 }
 
 /**
@@ -84,16 +86,29 @@ export async function streamChat(
 
     const chunk = decoder.decode(value);
     const lines = chunk.split('\n');
-    
+
     for (const line of lines) {
-      if (line.startsWith('data: ')) {
-        const data = line.slice(6);
-        if (data === '[DONE]') {
-          return result;
+      if (!line.startsWith('data: ')) continue;
+
+      const data = line.slice(6);
+      if (data === '[DONE]') {
+        return result;
+      }
+      if (data.startsWith('[ERROR]')) {
+        throw new Error(data.slice(7).trim());
+      }
+
+      // 尝试 JSON 解析（新格式：{type, text}）
+      try {
+        const event = JSON.parse(data) as { type: string; text: string };
+        if (event.type === 'thinking') {
+          cb.onThinkingChunk?.(event.text);
+        } else {
+          cb.onChunk(event.text);
+          result += event.text;
         }
-        if (data.startsWith('[ERROR]')) {
-          throw new Error(data.slice(7));
-        }
+      } catch {
+        // fallback：纯文本（旧格式兼容）
         cb.onChunk(data);
         result += data;
       }

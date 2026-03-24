@@ -117,22 +117,37 @@ async def chat(request: ChatRequest, current_user: dict = Depends(get_current_us
     
     # 6. Stream response as SSE，流结束后保存 assistant 消息并更新标题
     async def generate():
-        full_response = ""
+        accumulated_thinking = ""
+        accumulated_content = ""
         try:
             async for chunk in llm_service.stream_chat(
                 model["provider"], model["api_key"], model["api_url"],
                 model["model_id"], llm_messages
             ):
-                # chunk 格式为 "data: {text}\n\n"，提取纯文本累积
+                # chunk 格式为 "data: {...}\n\n" (JSON) 或 "data: [DONE]\n\n"
                 if chunk.startswith("data: "):
-                    text = chunk[6:].rstrip("\n")
-                    if text and text != "[DONE]":
-                        full_response += text
+                    raw = chunk[6:].rstrip("\n")
+                    if raw and raw != "[DONE]":
+                        try:
+                            event = json.loads(raw)
+                            if event.get("type") == "thinking":
+                                accumulated_thinking += event.get("text", "")
+                            else:
+                                accumulated_content += event.get("text", "")
+                        except (json.JSONDecodeError, AttributeError):
+                            # fallback: 纯文本当作 content
+                            accumulated_content += raw
                 yield chunk
         except Exception as e:
             yield f"data: [ERROR] {str(e)}\n\n"
-        
+
         # 流结束后保存 assistant 完整回复到数据库
+        # 思考内容用 <think> 标签包裹，方便历史消息解析
+        if accumulated_thinking:
+            full_response = f"<think>{accumulated_thinking}</think>{accumulated_content}"
+        else:
+            full_response = accumulated_content
+
         if full_response:
             assistant_msg_id = nanoid()
             await db.execute(
