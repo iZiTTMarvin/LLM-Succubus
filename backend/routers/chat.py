@@ -1,6 +1,7 @@
 """Chat router - Streaming SSE chat endpoint."""
 
 import json
+import logging
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -12,13 +13,98 @@ from nanoid import generate as nanoid
 
 router = APIRouter(tags=["chat"])
 llm_service = LLMService()
+logger = logging.getLogger(__name__)
+
+
+def _guess_image_mime(name: str | None) -> str:
+    if not name:
+        return "image/png"
+    lower_name = name.lower()
+    if lower_name.endswith(".jpg") or lower_name.endswith(".jpeg"):
+        return "image/jpeg"
+    if lower_name.endswith(".gif"):
+        return "image/gif"
+    if lower_name.endswith(".webp"):
+        return "image/webp"
+    return "image/png"
+
+
+def _build_user_multimodal_content(text: str, attachments_json: str | None) -> str | list[dict]:
+    if not attachments_json:
+        return text
+
+    try:
+        attachments = json.loads(attachments_json)
+    except (TypeError, json.JSONDecodeError):
+        logger.warning("历史消息附件 JSON 解析失败，已回退纯文本")
+        return text
+
+    if not isinstance(attachments, list):
+        logger.warning("历史消息附件格式异常（非数组），已回退纯文本")
+        return text
+
+    content_blocks: list[dict] = [{"type": "text", "text": text}]
+    image_count = 0
+
+    for att in attachments:
+        if not isinstance(att, dict) or att.get("type") != "image":
+            continue
+
+        data_b64 = att.get("data_b64")
+        if not isinstance(data_b64, str) or not data_b64.strip():
+            logger.warning("历史消息中存在无效图片附件，已跳过")
+            continue
+
+        mime = _guess_image_mime(att.get("name"))
+        content_blocks.append(
+            {
+                "type": "image_url",
+                "image_url": {
+                    "url": f"data:{mime};base64,{data_b64}"
+                },
+            }
+        )
+        image_count += 1
+
+    if image_count == 0:
+        return text
+
+    return content_blocks
+
+
+def _model_supports_image_input(model: dict) -> bool:
+    provider = str(model.get("provider") or "").lower()
+    model_identifier = str(model.get("model_id") or "").lower()
+
+    # 当前 Anthropic 分支使用 text_stream，未实现图像 block 传递
+    if provider == "anthropic":
+        return False
+
+    # OpenAI 及 OpenAI-compatible（custom）按模型标识做能力判定
+    if provider in {"openai", "custom"}:
+        vision_markers = (
+            "gpt-4o",
+            "gpt-4.1",
+            "gpt-4-turbo",
+            "gpt-4-vision",
+            "vision",
+            "-vl",
+            "gemini",
+            "glm-4v",
+            "doubao-vision",
+            "minicpm-v",
+            "internvl",
+        )
+        return any(marker in model_identifier for marker in vision_markers)
+
+    return False
 
 
 class ChatRequest(BaseModel):
     message: str
     model_id: str
     conversation_id: str | None = None
-    attachments: list[dict] | None = []
+    attachments: list[dict] | None = None
 
 
 @router.post("")
@@ -41,19 +127,21 @@ async def chat(request: ChatRequest, current_user: dict = Depends(get_current_us
     # 2. 获取系统提示词（通过 prompt_service 统一查询）
     system_prompt = await get_system_prompt(db, request.model_id)
     
-    # Validate attachments
     if request.attachments:
+        if not _model_supports_image_input(model):
+            raise HTTPException(400, f"模型 {model['name']} 暂不支持图片输入，请切换视觉模型")
+
         import base64
         from PIL import Image
         from io import BytesIO
-        
+
         for att in request.attachments:
             try:
                 # Decode and validate size
                 data = base64.b64decode(att["data_b64"])
                 if len(data) > 5 * 1024 * 1024:  # 5MB
                     raise HTTPException(400, f"附件 {att.get('name', '未知文件')} 超过 5MB")
-                
+
                 # Validate image format if it's an image
                 if att.get("type") == "image":
                     try:
@@ -65,6 +153,7 @@ async def chat(request: ChatRequest, current_user: dict = Depends(get_current_us
             except HTTPException:
                 raise
             except Exception as e:
+                logger.exception("附件处理失败")
                 raise HTTPException(400, f"附件处理失败: {str(e)}")
     
     # 3. Create conversation if needed, or verify existing one belongs to user
@@ -104,16 +193,25 @@ async def chat(request: ChatRequest, current_user: dict = Depends(get_current_us
     
     # 5. Build messages list for LLM (with history and optional system prompt)
     cursor = await db.execute(
-        "SELECT role, content FROM messages WHERE conversation_id = ? ORDER BY created_at ASC",
+        "SELECT role, content, attachments FROM messages WHERE conversation_id = ? ORDER BY created_at ASC",
         (request.conversation_id,)
     )
     history = await cursor.fetchall()
-    
+
     llm_messages = []
     if system_prompt:
         llm_messages.append({"role": "system", "content": system_prompt})
     for row in history:
-        llm_messages.append({"role": row[0], "content": row[1]})
+        role = row[0]
+        content = row[1]
+        history_attachments_json = row[2]
+        if role == "user":
+            llm_messages.append({
+                "role": role,
+                "content": _build_user_multimodal_content(content, history_attachments_json)
+            })
+        else:
+            llm_messages.append({"role": role, "content": content})
     
     # 6. Stream response as SSE，流结束后保存 assistant 消息并更新标题
     async def generate():
@@ -138,8 +236,9 @@ async def chat(request: ChatRequest, current_user: dict = Depends(get_current_us
                             # fallback: 纯文本当作 content
                             accumulated_content += raw
                 yield chunk
-        except Exception as e:
-            yield f"data: [ERROR] {str(e)}\n\n"
+        except Exception:
+            logger.exception("chat stream failed")
+            yield "data: [ERROR] 服务暂时不可用，请稍后重试\n\n"
 
         # 流结束后保存 assistant 完整回复到数据库
         # 思考内容用 <think> 标签包裹，方便历史消息解析
@@ -149,30 +248,33 @@ async def chat(request: ChatRequest, current_user: dict = Depends(get_current_us
             full_response = accumulated_content
 
         if full_response:
-            assistant_msg_id = nanoid()
-            await db.execute(
-                "INSERT INTO messages (id, conversation_id, role, content, model_id) VALUES (?, ?, ?, ?, ?)",
-                (assistant_msg_id, request.conversation_id, "assistant", full_response, request.model_id)
-            )
-            
-            # 如果对话标题为"新对话"，用 user 消息前 20 字自动更新
-            cursor2 = await db.execute(
-                "SELECT title FROM conversations WHERE id = ?",
-                (request.conversation_id,)
-            )
-            title_row = await cursor2.fetchone()
-            if title_row and title_row[0] == "新对话":
-                new_title = request.message[:20] + ("..." if len(request.message) > 20 else "")
+            try:
+                assistant_msg_id = nanoid()
                 await db.execute(
-                    "UPDATE conversations SET title = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                    (new_title, request.conversation_id)
+                    "INSERT INTO messages (id, conversation_id, role, content, model_id) VALUES (?, ?, ?, ?, ?)",
+                    (assistant_msg_id, request.conversation_id, "assistant", full_response, request.model_id)
                 )
-            
-            await db.execute(
-                "UPDATE conversations SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                (request.conversation_id,)
-            )
-            await db.commit()
+
+                # 如果对话标题为"新对话"，用 user 消息前 20 字自动更新
+                cursor2 = await db.execute(
+                    "SELECT title FROM conversations WHERE id = ?",
+                    (request.conversation_id,)
+                )
+                title_row = await cursor2.fetchone()
+                if title_row and title_row[0] == "新对话":
+                    new_title = request.message[:20] + ("..." if len(request.message) > 20 else "")
+                    await db.execute(
+                        "UPDATE conversations SET title = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                        (new_title, request.conversation_id)
+                    )
+
+                await db.execute(
+                    "UPDATE conversations SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    (request.conversation_id,)
+                )
+                await db.commit()
+            except Exception:
+                logger.exception("保存 assistant 消息失败")
     
     return StreamingResponse(
         generate(),

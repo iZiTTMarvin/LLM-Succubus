@@ -57,7 +57,7 @@ cursor-helper/
 
 # Claude
 .claude/
-
+.CLAUDE.md
 # 废弃文件夹
 废弃文件夹/
 

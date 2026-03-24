@@ -1,18 +1,20 @@
 import { useChatStore } from '@/stores/chatStore';
 
+export interface ApiConversation {
+  id: string;
+  [key: string]: unknown;
+}
+
+export interface ApiModel {
+  [key: string]: unknown;
+}
+
+export interface ApiMessage {
+  [key: string]: unknown;
+}
+
 // API基础URL
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
-
-/**
- * 获取认证header
- */
-function getAuthHeaders(): HeadersInit {
-  const store = useChatStore.getState();
-  const token = store.token;
-  return token 
-    ? { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' }
-    : { 'Content-Type': 'application/json' };
-}
 
 /**
  * 流式聊天回调选项
@@ -73,7 +75,18 @@ export async function streamChat(
       store.logout();
       throw new Error('登录已过期，请重新登录');
     }
-    throw new Error(`请求失败: ${response.status}`);
+
+    let errorDetail = '';
+    try {
+      const errorData = await response.json();
+      if (typeof errorData?.detail === 'string') {
+        errorDetail = errorData.detail;
+      }
+    } catch {
+      // ignore parse error and fallback to status text
+    }
+
+    throw new Error(errorDetail || `请求失败: ${response.status}`);
   }
 
   const reader = response.body!.getReader();
@@ -121,7 +134,7 @@ export async function streamChat(
 /**
  * 获取模型列表
  */
-export async function fetchModels(): Promise<any[]> {
+export async function fetchModels(): Promise<ApiModel[]> {
   const store = useChatStore.getState();
   if (!store.token) return [];
   
@@ -136,7 +149,7 @@ export async function fetchModels(): Promise<any[]> {
 /**
  * 获取对话列表
  */
-export async function fetchConversations(): Promise<any[]> {
+export async function fetchConversations(): Promise<ApiConversation[]> {
   const store = useChatStore.getState();
   if (!store.token) return [];
   
@@ -151,7 +164,7 @@ export async function fetchConversations(): Promise<any[]> {
 /**
  * 获取对话消息
  */
-export async function fetchMessages(conversationId: string): Promise<any[]> {
+export async function fetchMessages(conversationId: string): Promise<ApiMessage[]> {
   const store = useChatStore.getState();
   if (!store.token) return [];
   
@@ -166,7 +179,7 @@ export async function fetchMessages(conversationId: string): Promise<any[]> {
 /**
  * 创建新对话
  */
-export async function createConversation(modelId?: string): Promise<any> {
+export async function createConversation(modelId?: string): Promise<ApiConversation> {
   const store = useChatStore.getState();
   if (!store.token) throw new Error('未登录');
   

@@ -16,17 +16,142 @@ import { nanoid } from "nanoid";
 import { toast } from "sonner";
 import { parseThinkingFromText, StreamThinkingParser } from "@/lib/parseThinking";
 
+type AttachmentPayload = { type: "image"; name: string; data_b64: string };
+
+type ImageLikeObject = {
+  data_b64?: unknown;
+  data_url?: unknown;
+  dataUrl?: unknown;
+  src?: unknown;
+  url?: unknown;
+  name?: unknown;
+  file?: unknown;
+};
+
+type ImagePartLike = {
+  type?: unknown;
+  image?: unknown;
+};
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isImagePartLike(value: unknown): value is ImagePartLike {
+  return isObject(value);
+}
+
+function isImageLikeObject(value: unknown): value is ImageLikeObject {
+  return isObject(value);
+}
+
 function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
       const result = reader.result as string;
-      const base64 = result.split(',')[1] || result;
+      const base64 = result.split(",")[1] || result;
       resolve(base64);
     };
     reader.onerror = reject;
     reader.readAsDataURL(file);
   });
+}
+
+function parseDataUrl(input: string): string | null {
+  const match = input.match(/^data:image\/[a-zA-Z0-9.+-]+;base64,(.+)$/);
+  return match?.[1] || null;
+}
+
+function inferImageName(rawName: unknown, index: number): string {
+  if (typeof rawName === "string" && rawName.trim()) {
+    return rawName;
+  }
+  return `image-${index + 1}.png`;
+}
+
+async function normalizeImagePart(part: unknown, index: number): Promise<AttachmentPayload | null> {
+  if (!isImagePartLike(part) || part.type !== "image") {
+    return null;
+  }
+
+  const imageSource = part.image ?? part;
+
+  if (imageSource instanceof File) {
+    const data_b64 = await fileToBase64(imageSource);
+    return {
+      type: "image",
+      name: inferImageName(imageSource.name, index),
+      data_b64,
+    };
+  }
+
+  if (typeof imageSource === "string") {
+    const data_b64 = parseDataUrl(imageSource);
+    if (!data_b64) {
+      throw new Error(`第 ${index + 1} 个图片附件格式不受支持`);
+    }
+    return {
+      type: "image",
+      name: inferImageName(undefined, index),
+      data_b64,
+    };
+  }
+
+  if (isImageLikeObject(imageSource)) {
+    if (typeof imageSource.data_b64 === "string" && imageSource.data_b64.trim()) {
+      return {
+        type: "image",
+        name: inferImageName(imageSource.name, index),
+        data_b64: imageSource.data_b64,
+      };
+    }
+
+    const dataUrlCandidate =
+      typeof imageSource.data_url === "string"
+        ? imageSource.data_url
+        : typeof imageSource.dataUrl === "string"
+          ? imageSource.dataUrl
+          : typeof imageSource.src === "string"
+            ? imageSource.src
+            : typeof imageSource.url === "string"
+              ? imageSource.url
+              : null;
+
+    if (dataUrlCandidate) {
+      const data_b64 = parseDataUrl(dataUrlCandidate);
+      if (!data_b64) {
+        throw new Error(`第 ${index + 1} 个图片附件不是有效的 base64 data URL`);
+      }
+      return {
+        type: "image",
+        name: inferImageName(imageSource.name, index),
+        data_b64,
+      };
+    }
+
+    if (imageSource.file instanceof File) {
+      const data_b64 = await fileToBase64(imageSource.file);
+      return {
+        type: "image",
+        name: inferImageName(imageSource.file.name || imageSource.name, index),
+        data_b64,
+      };
+    }
+  }
+
+  throw new Error(`第 ${index + 1} 个图片附件缺少可识别的数据源`);
+}
+
+async function extractImageAttachments(parts: AppendMessage["content"]): Promise<AttachmentPayload[]> {
+  const attachments: AttachmentPayload[] = [];
+  for (let index = 0; index < parts.length; index += 1) {
+    const attachment = await normalizeImagePart(parts[index], index);
+    if (attachment) {
+      attachments.push(attachment);
+    }
+  }
+  return attachments;
 }
 
 /**
@@ -230,16 +355,14 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
         convId = await store.createConversation(store.selectedModelId);
       }
 
-      // 提取附件
-      const attachments: Array<{ type: string; name: string; data_b64: string }> = [];
-      for (const part of appendMessage.content) {
-        if (part.type === "image") {
-          const imgData = (part as any).image;
-          if (imgData && typeof imgData === "object" && typeof imgData.name === "string") {
-            const b64 = await fileToBase64(imgData as File);
-            attachments.push({ type: "image", name: imgData.name || "image.png", data_b64: b64 });
-          }
-        }
+      // 提取附件（失败即中止发送，避免静默丢失）
+      let attachments: AttachmentPayload[] = [];
+      try {
+        attachments = await extractImageAttachments(appendMessage.content);
+      } catch (error: unknown) {
+        const errorMessage = error instanceof Error ? error.message : "图片附件处理失败，请重新选择后再试";
+        toast.error(errorMessage);
+        return;
       }
 
       const userMessageId = nanoid();
@@ -247,7 +370,7 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
         id: userMessageId,
         role: "user",
         content,
-        attachments: attachments.length > 0 ? (attachments as any) : undefined,
+        attachments: attachments.length > 0 ? attachments : undefined,
       });
 
       abortControllerRef.current = new AbortController();
@@ -260,9 +383,9 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
           convId,
           attachments.length > 0 ? attachments : undefined,
         );
-      } catch (error: any) {
-        if (error.name !== "AbortError") {
-          toast.error(error.message || "聊天请求失败，请重试");
+      } catch (error: unknown) {
+        if (!(error instanceof Error) || error.name !== "AbortError") {
+          toast.error(error instanceof Error ? error.message : "聊天请求失败，请重试");
         }
       } finally {
         useChatStore.getState().setIsStreaming(false);
@@ -307,9 +430,9 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
           store.selectedModelId,
           store.currentConversationId,
         );
-      } catch (error: any) {
-        if (error.name !== "AbortError") {
-          toast.error(error.message || "重新生成失败");
+      } catch (error: unknown) {
+        if (!(error instanceof Error) || error.name !== "AbortError") {
+          toast.error(error instanceof Error ? error.message : "重新生成失败");
         }
       } finally {
         useChatStore.getState().setIsStreaming(false);
