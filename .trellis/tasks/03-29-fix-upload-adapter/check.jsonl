@@ -1,0 +1,6 @@
+{"file": ".opencode/commands/trellis/finish-work.md", "reason": "Finish work checklist"}
+{"file": ".opencode/commands/trellis/check-frontend.md", "reason": "Frontend check spec"}
+{"file": "frontend/components/useComposerAttachmentLimit.ts", "reason": "检查附件过滤/错误处理是否覆盖所有入口（选择/拖拽/粘贴）"}
+{"file": "frontend/components/attachment.tsx", "reason": "文件选择输入框的 accept 限制与交互提示"}
+{"file": "frontend/components/useComposerAttachmentLimit.test.tsx", "reason": "补充单测验证：不支持类型与 adapter 异常不会导致未捕获错误"}
+{"file": "frontend/lib/composerAttachmentLimit.ts", "reason": "类型判定与数量限制一致性检查"}

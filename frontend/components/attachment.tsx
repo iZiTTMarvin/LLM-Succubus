@@ -239,6 +239,7 @@ export const ComposerAddAttachment: FC = () => {
       <input
         ref={inputRef}
         type="file"
+        accept="image/png,image/jpeg,image/jpg,image/gif,image/webp"
         multiple
         className="sr-only"
         aria-label="Add Attachment"

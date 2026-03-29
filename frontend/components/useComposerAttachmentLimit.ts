@@ -3,10 +3,31 @@
 import { useCallback } from "react";
 import { useAui, useAuiState } from "@assistant-ui/react";
 import { toast } from "sonner";
-import { checkImageAttachmentLimit } from "@/lib/composerAttachmentLimit";
+import { checkImageAttachmentLimit, normalizeImageFile } from "@/lib/composerAttachmentLimit";
 
 const IMAGE_LIMIT_ERROR_MESSAGE = "最多只能上传 4 张图片，请减少后重试";
 const IMAGE_LIMIT_ERROR_DURATION = 5000;
+const UNSUPPORTED_FILE_ERROR_MESSAGE = "暂仅支持上传图片文件（png/jpg/jpeg/gif/webp）";
+const UNSUPPORTED_FILE_ERROR_DURATION = 5000;
+const ADD_ATTACHMENT_ERROR_DURATION = 5000;
+const NO_MATCHING_ADAPTER_ERROR_MESSAGE =
+  "添加附件失败：暂不支持该文件类型，请选择图片文件（png/jpg/jpeg/gif/webp）";
+const GENERIC_ADD_ATTACHMENT_ERROR_MESSAGE = "添加附件失败，请重试";
+
+function getAddAttachmentErrorMessage(error: unknown): string {
+  if (error instanceof Error) {
+    if (/no matching adapter found for file/i.test(error.message)) {
+      return NO_MATCHING_ADAPTER_ERROR_MESSAGE;
+    }
+
+    const message = error.message.trim();
+    if (message) {
+      return `添加附件失败：${message}`;
+    }
+  }
+
+  return GENERIC_ADD_ATTACHMENT_ERROR_MESSAGE;
+}
 
 export function useComposerAttachmentLimit() {
   const aui = useAui();
@@ -17,9 +38,32 @@ export function useComposerAttachmentLimit() {
   const addFilesWithLimit = useCallback(
     async (files: Iterable<File>) => {
       const fileList = Array.from(files);
+
+      const acceptedFiles: File[] = [];
+      let rejectedCount = 0;
+
+      for (const file of fileList) {
+        const normalized = normalizeImageFile(file);
+        if (!normalized) {
+          rejectedCount += 1;
+          continue;
+        }
+        acceptedFiles.push(normalized);
+      }
+
+      if (rejectedCount > 0) {
+        toast.error(UNSUPPORTED_FILE_ERROR_MESSAGE, {
+          duration: UNSUPPORTED_FILE_ERROR_DURATION,
+        });
+      }
+
+      if (acceptedFiles.length === 0) {
+        return false;
+      }
+
       const limitCheck = checkImageAttachmentLimit({
         currentImageCount,
-        incomingFiles: fileList,
+        incomingFiles: acceptedFiles,
       });
 
       if (!limitCheck.accepted) {
@@ -29,11 +73,18 @@ export function useComposerAttachmentLimit() {
         return false;
       }
 
-      for (const file of fileList) {
-        await aui.composer().addAttachment(file);
+      for (const file of acceptedFiles) {
+        try {
+          await aui.composer().addAttachment(file);
+        } catch (error: unknown) {
+          toast.error(getAddAttachmentErrorMessage(error), {
+            duration: ADD_ATTACHMENT_ERROR_DURATION,
+          });
+          return false;
+        }
       }
 
-      return true;
+      return rejectedCount === 0;
     },
     [aui, currentImageCount],
   );

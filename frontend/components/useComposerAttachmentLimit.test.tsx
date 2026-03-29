@@ -33,6 +33,17 @@ describe("useComposerAttachmentLimit", () => {
       (selector: (state: { composer: { attachments: Array<{ type: string }> } }) => unknown) =>
         selector({
           composer: {
+            attachments: [],
+          },
+        }),
+    );
+  });
+
+  it("blocks pasted images over the limit and prevents the default paste flow", async () => {
+    useAuiStateMock.mockImplementationOnce(
+      (selector: (state: { composer: { attachments: Array<{ type: string }> } }) => unknown) =>
+        selector({
+          composer: {
             attachments: [
               { type: "image" },
               { type: "image" },
@@ -42,9 +53,7 @@ describe("useComposerAttachmentLimit", () => {
           },
         }),
     );
-  });
 
-  it("blocks pasted images over the limit and prevents the default paste flow", async () => {
     const { result } = renderHook(() => useComposerAttachmentLimit());
     const preventDefault = vi.fn();
 
@@ -53,12 +62,55 @@ describe("useComposerAttachmentLimit", () => {
         files: [{ type: "image/png", name: "extra.png" }] as unknown as FileList,
       },
       preventDefault,
-    } as ClipboardEvent);
+    } as unknown as ClipboardEvent);
 
     expect(handled).toBe(true);
     expect(preventDefault).toHaveBeenCalledTimes(1);
     expect(addAttachmentMock).not.toHaveBeenCalled();
     expect(toastErrorMock).toHaveBeenCalledWith("最多只能上传 4 张图片，请减少后重试", {
+      duration: 5000,
+    });
+  });
+
+  it("rejects non-image files before calling the assistant-ui attachment adapter", async () => {
+    const { result } = renderHook(() => useComposerAttachmentLimit());
+
+    const accepted = await result.current.addFilesWithLimit([
+      new File(["%PDF-1.7"], "doc.pdf", { type: "application/pdf" }),
+    ]);
+
+    expect(accepted).toBe(false);
+    expect(addAttachmentMock).not.toHaveBeenCalled();
+    expect(toastErrorMock).toHaveBeenCalledWith("暂仅支持上传图片文件（png/jpg/jpeg/gif/webp）", {
+      duration: 5000,
+    });
+  });
+
+  it("normalizes image files without MIME type using the filename extension", async () => {
+    const { result } = renderHook(() => useComposerAttachmentLimit());
+
+    const accepted = await result.current.addFilesWithLimit([
+      new File(["image-bytes"], "photo.png", { type: "" }),
+    ]);
+
+    expect(accepted).toBe(true);
+    expect(addAttachmentMock).toHaveBeenCalledTimes(1);
+
+    const firstCall = addAttachmentMock.mock.calls.at(0);
+    expect(firstCall).toBeTruthy();
+    expect((firstCall?.[0] as File).type).toBe("image/png");
+  });
+
+  it("handles adapter errors without leaking an uncaught rejection", async () => {
+    addAttachmentMock.mockRejectedValueOnce(new Error("No matching adapter found for file"));
+
+    const { result } = renderHook(() => useComposerAttachmentLimit());
+
+    await expect(
+      result.current.addFilesWithLimit([new File(["image"], "bad.png", { type: "image/png" })]),
+    ).resolves.toBe(false);
+
+    expect(toastErrorMock).toHaveBeenCalledWith("添加附件失败：暂不支持该文件类型，请选择图片文件（png/jpg/jpeg/gif/webp）", {
       duration: 5000,
     });
   });

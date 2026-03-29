@@ -1,0 +1,7 @@
+{"file": ".trellis/workflow.md", "reason": "Project workflow and conventions"}
+{"file": ".trellis/spec/frontend/index.md", "reason": "Frontend development guide"}
+{"file": ".trellis/spec/frontend/hook-guidelines.md", "reason": "上传附件逻辑位于自定义 hook，需遵循 hook 约定"}
+{"file": ".trellis/spec/frontend/type-safety.md", "reason": "新增/调整附件类型判断，需要保持 TypeScript 类型安全"}
+{"file": ".trellis/spec/frontend/quality-guidelines.md", "reason": "修复运行时错误需满足前端质量要求（错误处理/测试）"}
+{"file": "frontend/components/useComposerAttachmentLimit.ts", "reason": "附件添加入口：需要在这里做类型过滤与防御式处理"}
+{"file": "frontend/lib/composerAttachmentLimit.ts", "reason": "图片数量限制逻辑：需要与图片类型判定保持一致"}
