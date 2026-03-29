@@ -341,7 +341,7 @@ const UserMessage: FC = () => {
       .map((part) => (part.type === "text" ? part.text : ""))
       .join("")
   );
-  const attachmentCount = useAuiState((s) => s.message.attachments.length);
+  const attachmentCount = useAuiState((s) => s.message.attachments?.length ?? 0);
   const layout = getUserMessageLayout({ content, attachmentCount });
   const hasTextBubble = layout !== "attachments-only";
 
@@ -424,6 +424,13 @@ const BranchPicker: FC<BranchPickerPrimitive.Root.Props> = ({
   className,
   ...rest
 }) => {
+  const canSwitchBranch = useAuiState((s) => s.thread.capabilities.switchToBranch);
+  const branchCount = useAuiState((s) => s.message.branchCount ?? 1);
+
+  if (!canSwitchBranch || branchCount <= 1) {
+    return null;
+  }
+
   return (
     <BranchPickerPrimitive.Root
       hideWhenSingleBranch

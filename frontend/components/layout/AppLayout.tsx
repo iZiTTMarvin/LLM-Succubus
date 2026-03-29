@@ -1,9 +1,11 @@
 "use client";
 
+import { useEffect } from "react";
 import { Sidebar } from './Sidebar';
 import { TopNav } from './TopNav';
 import { Thread } from '@/components/thread';
 import { ChatRuntimeProvider } from '@/components/ChatRuntimeProvider';
+import { useChatStore } from "@/stores/chatStore";
 
 /**
  * AppLayout - 主应用布局组件
@@ -13,6 +15,17 @@ import { ChatRuntimeProvider } from '@/components/ChatRuntimeProvider';
  * ChatRuntimeProvider 包裹 Thread，提供 assistant-ui runtime 上下文
  */
 export function AppLayout() {
+  const currentConversationId = useChatStore((s) => s.currentConversationId);
+  const fetchMessages = useChatStore((s) => s.fetchMessages);
+
+  useEffect(() => {
+    if (!currentConversationId) {
+      return;
+    }
+
+    void fetchMessages(currentConversationId);
+  }, [currentConversationId, fetchMessages]);
+
   return (
     <div className="flex h-screen bg-background">
       {/* 侧边栏 - 260px固定宽度 */}
@@ -24,7 +37,7 @@ export function AppLayout() {
       <main className="flex-1 flex flex-col overflow-hidden">
         <TopNav />
         <div className="flex-1 overflow-hidden">
-          <ChatRuntimeProvider>
+          <ChatRuntimeProvider key={currentConversationId ?? "no-conversation"}>
             <Thread />
           </ChatRuntimeProvider>
         </div>

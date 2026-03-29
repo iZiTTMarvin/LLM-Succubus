@@ -1,5 +1,6 @@
 """Chat router - Streaming SSE chat endpoint."""
 
+import asyncio
 import base64
 import json
 import logging
@@ -11,7 +12,7 @@ from fastapi.responses import StreamingResponse
 from PIL import Image
 from pydantic import BaseModel
 
-from backend.database import get_db_dep
+from backend.database import get_db, get_db_dep
 from backend.routers.auth import get_current_user
 from backend.services.llm_service import LLMService
 from backend.services.prompt_service import get_system_prompt
@@ -21,6 +22,9 @@ router = APIRouter(tags=["chat"])
 llm_service = LLMService()
 logger = logging.getLogger(__name__)
 IMAGE_ONLY_FALLBACK_PROMPT = "识别图片"
+FILE_ONLY_FALLBACK_PROMPT = "读取附件"
+MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
+SUPPORTED_TEXT_ATTACHMENT_EXTENSIONS = {".json", ".md", ".py"}
 
 VISION_ALLOWED_PATTERNS = (
     r"gpt-4o(?:[-.\w]+)?",
@@ -77,6 +81,26 @@ def _guess_image_mime(name: str | None) -> str:
     return "image/png"
 
 
+def _get_lower_file_extension(file_name: str | None) -> str:
+    if not file_name:
+        return ""
+    last_dot = file_name.rfind(".")
+    if last_dot < 0:
+        return ""
+    return file_name[last_dot:].lower()
+
+
+def _is_supported_text_attachment_name(name: str | None) -> bool:
+    return _get_lower_file_extension(name) in SUPPORTED_TEXT_ATTACHMENT_EXTENSIONS
+
+
+def _decode_attachment_base64(data_b64: str, name: str) -> bytes:
+    try:
+        return base64.b64decode(data_b64, validate=True)
+    except Exception:
+        raise HTTPException(400, f"附件 {name} base64 解码失败")
+
+
 def _parse_attachments_json(attachments_json: str | None) -> list[dict] | None:
     if not attachments_json:
         return None
@@ -98,32 +122,72 @@ def _build_user_multimodal_content_from_attachments(text: str, attachments: list
     if not attachments:
         return text
 
-    effective_text = text if text.strip() else IMAGE_ONLY_FALLBACK_PROMPT
+    has_image = any(att.get("type") == "image" for att in attachments)
+    has_file = any(att.get("type") in {"file", "document"} for att in attachments)
+
+    if text.strip():
+        effective_text = text
+    elif has_image:
+        effective_text = IMAGE_ONLY_FALLBACK_PROMPT
+    elif has_file:
+        effective_text = FILE_ONLY_FALLBACK_PROMPT
+    else:
+        effective_text = text
+
     content_blocks: list[dict] = [{"type": "text", "text": effective_text}]
-    image_count = 0
+    effective_blocks = 0
 
     for att in attachments:
-        if att.get("type") != "image":
+        att_type = att.get("type")
+
+        if att_type == "image":
+            data_b64 = att.get("data_b64")
+            if not isinstance(data_b64, str) or not data_b64.strip():
+                logger.warning("历史消息中存在无效图片附件，已跳过")
+                continue
+
+            mime = _guess_image_mime(att.get("name"))
+            content_blocks.append(
+                {
+                    "type": "image_url",
+                    "image_url": {
+                        "url": f"data:{mime};base64,{data_b64}"
+                    },
+                }
+            )
+            effective_blocks += 1
             continue
 
-        data_b64 = att.get("data_b64")
-        if not isinstance(data_b64, str) or not data_b64.strip():
-            logger.warning("历史消息中存在无效图片附件，已跳过")
+        if att_type in {"file", "document"}:
+            name = att.get("name") if isinstance(att.get("name"), str) and att.get("name").strip() else "未知文件"
+            data_b64 = att.get("data_b64")
+            if not isinstance(data_b64, str) or not data_b64.strip():
+                logger.warning("历史消息中存在无效文件附件，已跳过")
+                continue
+
+            try:
+                raw_bytes = base64.b64decode(data_b64)
+                text_content = raw_bytes.decode("utf-8")
+            except Exception:
+                logger.warning("历史消息中存在无法解码的文件附件（%s），已跳过", name)
+                continue
+
+            # 统一用简单的 <attachment> 包裹，便于模型识别来自附件的文本。
+            attachment_block = f"<attachment name={name}>\n{text_content}\n</attachment>"
+            content_blocks.append({"type": "text", "text": attachment_block})
+            effective_blocks += 1
             continue
 
-        mime = _guess_image_mime(att.get("name"))
-        content_blocks.append(
-            {
-                "type": "image_url",
-                "image_url": {
-                    "url": f"data:{mime};base64,{data_b64}"
-                },
-            }
-        )
-        image_count += 1
-
-    if image_count == 0:
+    if effective_blocks == 0:
         return text
+
+    # 若没有图片，仅文件附件：返回纯文本（便于兼容不支持多模态 content blocks 的 provider）。
+    if not has_image and has_file:
+        merged = effective_text if effective_text else ""
+        for block in content_blocks[1:]:
+            if block.get("type") == "text" and isinstance(block.get("text"), str):
+                merged = (merged + "\n\n" + block["text"]).strip()
+        return merged
 
     return content_blocks
 
@@ -140,6 +204,10 @@ def _build_conversation_title(message: str, attachments: list[dict] | None) -> s
     has_image_attachment = any(att.get("type") == "image" for att in attachments or [])
     if has_image_attachment:
         return "图片消息"
+
+    has_file_attachment = any(att.get("type") in {"file", "document"} for att in attachments or [])
+    if has_file_attachment:
+        return "文件消息"
 
     return "新对话"
 
@@ -171,20 +239,25 @@ def _validate_attachments(model: dict, attachments: list[dict] | None) -> None:
     if not attachments:
         return
 
-    if not _model_supports_image_input(model):
+    has_image = any(att.get("type") == "image" for att in attachments)
+    if has_image and not _model_supports_image_input(model):
         raise HTTPException(400, f"模型 {model['name']} 暂不支持图片输入，请切换视觉模型")
 
     for att in attachments:
         try:
+            att_type = att.get("type")
+            name = att.get("name") if isinstance(att.get("name"), str) and att.get("name").strip() else "未知文件"
             data_b64 = att.get("data_b64")
             if not isinstance(data_b64, str) or not data_b64.strip():
-                raise HTTPException(400, f"附件 {att.get('name', '未知文件')} 缺少有效图片数据")
+                if att_type == "image":
+                    raise HTTPException(400, f"附件 {name} 缺少有效图片数据")
+                raise HTTPException(400, f"附件 {name} 缺少有效文件数据")
 
-            data = base64.b64decode(data_b64)
-            if len(data) > 5 * 1024 * 1024:
-                raise HTTPException(400, f"附件 {att.get('name', '未知文件')} 超过 5MB")
+            data = _decode_attachment_base64(data_b64, name)
+            if len(data) > MAX_ATTACHMENT_BYTES:
+                raise HTTPException(400, f"附件 {name} 超过 5MB")
 
-            if att.get("type") == "image":
+            if att_type == "image":
                 try:
                     img = Image.open(BytesIO(data))
                     if img.format not in ["PNG", "JPEG", "GIF", "WEBP"]:
@@ -192,7 +265,19 @@ def _validate_attachments(model: dict, attachments: list[dict] | None) -> None:
                 except HTTPException:
                     raise
                 except Exception:
-                    raise HTTPException(400, f"无法解析图片: {att.get('name', '未知文件')}")
+                    raise HTTPException(400, f"无法解析图片: {name}")
+                continue
+
+            if att_type in {"file", "document"}:
+                if not _is_supported_text_attachment_name(name):
+                    raise HTTPException(400, f"不支持的文件类型: {name}")
+                try:
+                    data.decode("utf-8")
+                except UnicodeDecodeError:
+                    raise HTTPException(400, f"附件 {name} 不是有效的 UTF-8 文本")
+                continue
+
+            raise HTTPException(400, f"不支持的附件类型: {att_type}")
         except HTTPException:
             raise
         except Exception as exc:
@@ -334,43 +419,52 @@ async def chat(request: ChatRequest, current_user: dict = Depends(get_current_us
                         except (json.JSONDecodeError, AttributeError):
                             accumulated_content += raw
                 yield chunk
+        except asyncio.CancelledError:
+            # 客户端断开（刷新/切换会话等）会触发取消。
+            logger.info("chat stream cancelled by client, will persist partial assistant content")
         except Exception:
             logger.exception("chat stream failed")
             model_name = str(model.get("name") or "当前模型")
             yield f"data: [ERROR] 模型 {model_name} 当前不可用，请稍后重试或切换其他模型\n\n"
 
-        full_response = (
-            f"<think>{accumulated_thinking}</think>{accumulated_content}"
-            if accumulated_thinking
-            else accumulated_content
-        )
+        full_response = ""
+        if accumulated_content.strip() or accumulated_thinking.strip():
+            full_response = (
+                f"<think>{accumulated_thinking}</think>{accumulated_content}"
+                if accumulated_thinking
+                else accumulated_content
+            )
 
         if full_response:
+            # 关键修复：generate() 是 lazy async generator，执行时 FastAPI 依赖注入
+            # 提供的 db 连接可能已被清理（依赖的生命周期在路由函数 return 后即结束）。
+            # 因此落库操作必须使用独立的 DB 连接，而非依赖注入的 db。
             try:
-                assistant_msg_id = nanoid()
-                await db.execute(
-                    "INSERT INTO messages (id, conversation_id, role, content, model_id) VALUES (?, ?, ?, ?, ?)",
-                    (assistant_msg_id, request.conversation_id, "assistant", full_response, request.model_id)
-                )
-
-                cursor2 = await db.execute(
-                    "SELECT title FROM conversations WHERE id = ?",
-                    (request.conversation_id,)
-                )
-                title_row = await cursor2.fetchone()
-                if title_row and title_row[0] == "新对话":
-                    new_title = _build_conversation_title(title_source_message, effective_attachments)
-                    await db.execute(
-                        "UPDATE conversations SET title = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-                        (new_title, request.conversation_id)
+                async with get_db() as persist_db:
+                    assistant_msg_id = nanoid()
+                    await persist_db.execute(
+                        "INSERT INTO messages (id, conversation_id, role, content, model_id) VALUES (?, ?, ?, ?, ?)",
+                        (assistant_msg_id, request.conversation_id, "assistant", full_response, request.model_id)
                     )
-                else:
-                    await db.execute(
-                        "UPDATE conversations SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+
+                    cursor2 = await persist_db.execute(
+                        "SELECT title FROM conversations WHERE id = ?",
                         (request.conversation_id,)
                     )
+                    title_row = await cursor2.fetchone()
+                    if title_row and title_row[0] == "新对话":
+                        new_title = _build_conversation_title(title_source_message, effective_attachments)
+                        await persist_db.execute(
+                            "UPDATE conversations SET title = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                            (new_title, request.conversation_id)
+                        )
+                    else:
+                        await persist_db.execute(
+                            "UPDATE conversations SET updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                            (request.conversation_id,)
+                        )
 
-                await db.commit()
+                    await persist_db.commit()
             except Exception:
                 logger.exception("保存 assistant 消息失败")
 

@@ -193,7 +193,7 @@ const AttachmentRemove: FC = () => {
 };
 
 export const UserMessageAttachments: FC = () => {
-  const attachmentCount = useAuiState((s) => s.message.attachments.length);
+  const attachmentCount = useAuiState((s) => s.message.attachments?.length ?? 0);
 
   return (
     <div
@@ -239,7 +239,7 @@ export const ComposerAddAttachment: FC = () => {
       <input
         ref={inputRef}
         type="file"
-        accept="image/png,image/jpeg,image/jpg,image/gif,image/webp"
+        accept="image/png,image/jpeg,image/jpg,image/gif,image/webp,.json,.md,.py"
         multiple
         className="sr-only"
         aria-label="Add Attachment"

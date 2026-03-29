@@ -4,7 +4,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const { runtimeConfigRef, storeState, useChatStoreMock, streamChatMock, toastErrorMock } = vi.hoisted(() => {
   const runtimeConfigRef: { current: Record<string, unknown> | null } = { current: null };
   const storeState = {
-    messages: [],
+    messages: [] as Array<{
+      id: string;
+      role: "user" | "assistant";
+      content: string;
+      attachments?: Array<{ type: "image" | "file"; name: string; data_b64: string }>;
+    }>,
     isStreaming: false,
     selectedModelId: "model-1",
     currentConversationId: "conv-1",
@@ -263,5 +268,33 @@ describe("ChatRuntimeProvider runtime config", () => {
         ],
       }),
     );
+  });
+
+  it("provides setMessages to the external runtime so branch switching is supported", () => {
+    render(
+      <ChatRuntimeProvider>
+        <div>child</div>
+      </ChatRuntimeProvider>,
+    );
+
+    const setMessages = runtimeConfigRef.current?.setMessages as
+      | ((messages: typeof storeState.messages) => void)
+      | undefined;
+
+    expect(setMessages).toBeTypeOf("function");
+
+    const nextMessages = [
+      {
+        id: "assistant-2",
+        role: "assistant" as const,
+        content: "历史分支回复",
+      },
+    ];
+
+    setMessages?.(nextMessages);
+
+    expect(useChatStoreMock.setState).toHaveBeenCalledWith({
+      messages: nextMessages,
+    });
   });
 });

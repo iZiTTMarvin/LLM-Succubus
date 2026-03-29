@@ -2,18 +2,34 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { handlePasteMock, addFilesWithLimitMock, auiStateRef, chatStoreRef } = vi.hoisted(() => ({
-  handlePasteMock: vi.fn(async () => true),
-  addFilesWithLimitMock: vi.fn(async () => true),
+  handlePasteMock: vi.fn(async (_event: unknown) => true),
+  addFilesWithLimitMock: vi.fn(async (_files: unknown) => true),
   auiStateRef: {
     current: {
-      thread: { isEmpty: true, isRunning: false, capabilities: { edit: false } },
+      thread: {
+        isEmpty: true,
+        isRunning: false,
+        capabilities: { edit: false, switchToBranch: false } as {
+          edit: boolean;
+          switchToBranch?: boolean;
+        },
+      },
       message: {
         role: "assistant",
         composer: { isEditing: false },
-        content: [],
-        attachments: [],
+        content: [] as Array<{ type: string; text?: string }>,
+        attachments: [] as Array<{ type: string; name: string }>,
         id: "1",
         isCopied: false,
+        branchCount: 1,
+      } as {
+        role: string;
+        composer: { isEditing: boolean };
+        content: Array<{ type: string; text?: string }>;
+        attachments: Array<{ type: string; name: string }>;
+        id: string;
+        isCopied: boolean;
+        branchCount?: number;
       },
     },
   },
@@ -96,7 +112,7 @@ vi.mock("@assistant-ui/react", () => ({
     Item: ({ children }: any) => <div>{children}</div>,
   },
   BranchPickerPrimitive: {
-    Root: ({ children }: any) => <div>{children}</div>,
+    Root: ({ children, ...props }: any) => <div {...props}>{children}</div>,
     Previous: ({ children }: any) => <div>{children}</div>,
     Next: ({ children }: any) => <div>{children}</div>,
     Number: () => <span>1</span>,
@@ -247,5 +263,24 @@ describe("Thread composer paste handling", () => {
     render(<Thread />);
 
     expect(document.querySelector(".aui-user-action-edit")).toBeNull();
+  });
+
+  it("does not render branch controls when the runtime does not support branch switching", () => {
+    auiStateRef.current = {
+      thread: { isEmpty: false, isRunning: false, capabilities: { edit: false, switchToBranch: false } },
+      message: {
+        role: "user",
+        composer: { isEditing: false },
+        content: [{ type: "text", text: "hello" }],
+        attachments: [],
+        id: "user-no-branch-switch",
+        isCopied: false,
+        branchCount: 2,
+      },
+    };
+
+    render(<Thread />);
+
+    expect(document.querySelector(".aui-user-branch-picker")).toBeNull();
   });
 });

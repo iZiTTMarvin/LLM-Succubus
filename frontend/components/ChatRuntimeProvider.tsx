@@ -22,7 +22,9 @@ import {
   isRemoteHttpUrl,
 } from "@/lib/utils";
 
-type AttachmentPayload = { type: "image"; name: string; data_b64: string };
+type ImageAttachmentPayload = { type: "image"; name: string; data_b64: string };
+type FileAttachmentPayload = { type: "file"; name: string; data_b64: string };
+type AttachmentPayload = ImageAttachmentPayload | FileAttachmentPayload;
 
 type RuntimeImageAttachment = {
   id: string;
@@ -32,6 +34,17 @@ type RuntimeImageAttachment = {
   content: Array<{ type: "image"; image: string }>;
   status: { type: "complete" };
 };
+
+type RuntimeDocumentAttachment = {
+  id: string;
+  type: "document";
+  name: string;
+  contentType: string;
+  content: Array<{ type: "text"; text: string }>;
+  status: { type: "complete" };
+};
+
+type RuntimeAttachment = RuntimeImageAttachment | RuntimeDocumentAttachment;
 
 type ImageLikeObject = {
   data_b64?: unknown;
@@ -52,7 +65,7 @@ type AttachmentLike = {
   type?: unknown;
   name?: unknown;
   file?: unknown;
-  content?: Array<{ type?: string; image?: string }>;
+  content?: Array<{ type?: string; image?: string; text?: string }>;
 };
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -104,7 +117,7 @@ function parseImageSourceString(input: string, index: number): string {
   return data_b64;
 }
 
-async function normalizeImagePart(part: unknown, index: number): Promise<AttachmentPayload | null> {
+async function normalizeImagePart(part: unknown, index: number): Promise<ImageAttachmentPayload | null> {
   if (!isImagePartLike(part) || part.type !== "image") {
     return null;
   }
@@ -169,8 +182,8 @@ async function normalizeImagePart(part: unknown, index: number): Promise<Attachm
   throw new Error(`第 ${index + 1} 个图片附件缺少可识别的数据源`);
 }
 
-async function extractImageAttachments(parts: AppendMessage["content"]): Promise<AttachmentPayload[]> {
-  const attachments: AttachmentPayload[] = [];
+async function extractImageAttachments(parts: AppendMessage["content"]): Promise<ImageAttachmentPayload[]> {
+  const attachments: ImageAttachmentPayload[] = [];
   for (let index = 0; index < parts.length; index += 1) {
     const attachment = await normalizeImagePart(parts[index], index);
     if (attachment) {
@@ -180,35 +193,106 @@ async function extractImageAttachments(parts: AppendMessage["content"]): Promise
   return attachments;
 }
 
-async function extractImageAttachmentsFromMessage(message: AppendMessage): Promise<AttachmentPayload[]> {
+const SUPPORTED_TEXT_FILE_EXTENSIONS = new Set<string>([".json", ".md", ".py"]);
+
+function getLowerFileExtension(fileName: string): string {
+  const lastDotIndex = fileName.lastIndexOf(".");
+  if (lastDotIndex < 0) {
+    return "";
+  }
+  return fileName.slice(lastDotIndex).toLowerCase();
+}
+
+function inferTextFileContentTypeFromName(name: string | undefined): string {
+  const lower = (name ?? "").toLowerCase();
+  if (lower.endsWith(".json")) {
+    return "text/json";
+  }
+  if (lower.endsWith(".md")) {
+    return "text/markdown";
+  }
+  return "text/plain";
+}
+
+function isSupportedTextFileName(fileName: string): boolean {
+  return SUPPORTED_TEXT_FILE_EXTENSIONS.has(getLowerFileExtension(fileName));
+}
+
+function inferFileName(rawName: unknown, index: number): string {
+  if (typeof rawName === "string" && rawName.trim()) {
+    return rawName;
+  }
+  return `file-${index + 1}`;
+}
+
+function unwrapAttachmentText(text: string): string {
+  const match = text.match(/^<attachment name=[^\n>]+>\s*([\s\S]*?)\s*<\/attachment>\s*$/i);
+  return match ? match[1] : text;
+}
+
+function getTextFromAttachmentContent(content: AttachmentLike["content"]): string | null {
+  const textPart = content?.find((part) => part?.type === "text" && typeof part.text === "string");
+  return typeof textPart?.text === "string" ? textPart.text : null;
+}
+
+async function extractAttachmentsFromMessage(message: AppendMessage): Promise<AttachmentPayload[]> {
   const runtimeAttachments = message.attachments ?? [];
   const attachments: AttachmentPayload[] = [];
 
   for (let index = 0; index < runtimeAttachments.length; index += 1) {
     const attachment = runtimeAttachments[index];
-    if (!isAttachmentLike(attachment) || attachment.type !== "image") {
+    if (!isAttachmentLike(attachment)) {
       continue;
     }
 
-    if (attachment.file instanceof File) {
+    if (attachment.type === "image") {
+      if (attachment.file instanceof File) {
+        attachments.push({
+          type: "image",
+          name: inferImageName(attachment.file.name || attachment.name, index),
+          data_b64: await fileToBase64(attachment.file),
+        });
+        continue;
+      }
+
+      const data_b64 = getImageDataBase64FromAttachmentContent(attachment.content);
+      if (!data_b64) {
+        throw new Error(`第 ${index + 1} 个图片附件缺少可识别的数据源`);
+      }
+
       attachments.push({
         type: "image",
-        name: inferImageName(attachment.file.name || attachment.name, index),
-        data_b64: await fileToBase64(attachment.file),
+        name: inferImageName(attachment.name, index),
+        data_b64,
       });
       continue;
     }
 
-    const data_b64 = getImageDataBase64FromAttachmentContent(attachment.content);
-    if (!data_b64) {
-      throw new Error(`第 ${index + 1} 个图片附件缺少可识别的数据源`);
-    }
+    if (attachment.type === "document" || attachment.type === "file") {
+      const name = inferFileName(attachment.file instanceof File ? attachment.file.name : attachment.name, index);
+      if (!isSupportedTextFileName(name)) {
+        throw new Error(`第 ${index + 1} 个文件附件暂仅支持上传 json/md/py：${name}`);
+      }
 
-    attachments.push({
-      type: "image",
-      name: inferImageName(attachment.name, index),
-      data_b64,
-    });
+      let file: File | null = attachment.file instanceof File ? attachment.file : null;
+
+      if (!file) {
+        const wrappedText = getTextFromAttachmentContent(attachment.content);
+        if (!wrappedText) {
+          throw new Error(`第 ${index + 1} 个文件附件缺少可识别的数据源`);
+        }
+        file = new File([unwrapAttachmentText(wrappedText)], name, {
+          type: inferTextFileContentTypeFromName(name),
+        });
+      }
+
+      attachments.push({
+        type: "file",
+        name,
+        data_b64: await fileToBase64(file),
+      });
+      continue;
+    }
   }
 
   if (attachments.length > 0) {
@@ -219,17 +303,21 @@ async function extractImageAttachmentsFromMessage(message: AppendMessage): Promi
 }
 
 /**
- * 将 store Message 转换为 assistant-ui ThreadMessageLike
- * 对 assistant 消息：若 content 含 <think> 标签（DB 历史消息），一次性解析并移除
- * 若已由流式解析分离（thinkingContent 存在），content 已是纯可见内容，直接用
- */
-function buildRuntimeImageAttachments(
-  attachments?: Array<{ type: "image" | "file"; name: string; data_b64: string }>
-): RuntimeImageAttachment[] | undefined {
-  const imageAttachments =
-    attachments
-      ?.filter((attachment): attachment is AttachmentPayload => attachment.type === "image")
-      .map((attachment, index) => ({
+  * 将 store Message 转换为 assistant-ui ThreadMessageLike
+  * 对 assistant 消息：若 content 含 <think> 标签（DB 历史消息），一次性解析并移除
+  * 若已由流式解析分离（thinkingContent 存在），content 已是纯可见内容，直接用
+  */
+function buildRuntimeAttachments(attachments?: AttachmentPayload[]): RuntimeAttachment[] | undefined {
+  const runtimeAttachments: RuntimeAttachment[] = [];
+
+  for (let index = 0; index < (attachments?.length ?? 0); index += 1) {
+    const attachment = attachments?.[index];
+    if (!attachment) {
+      continue;
+    }
+
+    if (attachment.type === "image") {
+      runtimeAttachments.push({
         id: `img-${index}-${attachment.name}`,
         type: "image" as const,
         name: attachment.name,
@@ -241,9 +329,21 @@ function buildRuntimeImageAttachments(
           },
         ],
         status: { type: "complete" as const },
-      })) ?? [];
+      });
+      continue;
+    }
 
-  return imageAttachments.length > 0 ? imageAttachments : undefined;
+    runtimeAttachments.push({
+      id: `file-${index}-${attachment.name}`,
+      type: "document" as const,
+      name: attachment.name,
+      contentType: inferTextFileContentTypeFromName(attachment.name),
+      content: [{ type: "text" as const, text: "" }],
+      status: { type: "complete" as const },
+    });
+  }
+
+  return runtimeAttachments.length > 0 ? runtimeAttachments : undefined;
 }
 
 function convertMessage(message: {
@@ -251,9 +351,9 @@ function convertMessage(message: {
   role: "user" | "assistant";
   content: string;
   thinkingContent?: string;
-  attachments?: Array<{ type: "image" | "file"; name: string; data_b64: string }>;
+  attachments?: AttachmentPayload[];
 }): ThreadMessageLike {
-  const runtimeAttachments = buildRuntimeImageAttachments(message.attachments);
+  const runtimeAttachments = buildRuntimeAttachments(message.attachments);
 
   if (message.role === "assistant") {
     const hasThinkTag = /<think>/i.test(message.content);
@@ -425,9 +525,9 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
 
       let attachments: AttachmentPayload[] = [];
       try {
-        attachments = await extractImageAttachmentsFromMessage(appendMessage);
+        attachments = await extractAttachmentsFromMessage(appendMessage);
       } catch (error: unknown) {
-        const errorMessage = error instanceof Error ? error.message : "图片附件处理失败，请重新选择后再试";
+        const errorMessage = error instanceof Error ? error.message : "附件处理失败，请重新选择后再试";
         toast.error(errorMessage);
         return;
       }
@@ -519,9 +619,7 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
       const trimIndex = targetUserIndex + 1;
       useChatStore.setState({ messages: msgs.slice(0, trimIndex) });
 
-      const reloadAttachments = (userMsg.attachments ?? []).filter(
-        (attachment): attachment is AttachmentPayload => attachment.type === "image"
-      );
+      const reloadAttachments = userMsg.attachments ?? [];
 
       abortControllerRef.current = new AbortController();
       store.setIsStreaming(true);
@@ -563,6 +661,9 @@ export function ChatRuntimeProvider({ children }: { children: ReactNode }) {
   const runtime = useExternalStoreRuntime({
     isRunning: isStreaming,
     messages,
+    setMessages: (nextMessages) => {
+      useChatStore.setState({ messages: [...nextMessages] });
+    },
     convertMessage,
     onNew,
     onReload,

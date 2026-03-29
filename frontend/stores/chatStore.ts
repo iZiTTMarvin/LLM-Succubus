@@ -272,10 +272,15 @@ export const useChatStore = create<ChatStore>()(
       },
       
       setCurrentConversation: (id: string | null) => {
-        set({ currentConversationId: id });
-        if (id === null) {
-          set({ messages: [] });
+        const currentConversationId = get().currentConversationId;
+        if (currentConversationId === id) {
+          return;
         }
+
+        set({
+          currentConversationId: id,
+          messages: [],
+        });
       },
       
       messages: [],
@@ -290,6 +295,9 @@ export const useChatStore = create<ChatStore>()(
           });
           if (res.ok) {
             const rawMessages = await res.json();
+            if (get().currentConversationId !== conversationId) {
+              return;
+            }
             const messages = rawMessages.map((msg: Message) => {
               if (msg.role === 'assistant' && /<think>/i.test(msg.content)) {
                 const parsed = parseThinkingFromText(msg.content);

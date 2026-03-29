@@ -5,7 +5,7 @@ const { addFilesWithLimitMock, attachmentStateRef } = vi.hoisted(() => ({
   addFilesWithLimitMock: vi.fn(async () => true),
   attachmentStateRef: {
     current: {
-      message: { attachments: [] },
+      message: { attachments: [] as Array<{ type: string; name: string }> },
       attachment: { type: "image", source: "message", content: [{ type: "image", image: "data:image/png;base64,abc123" }] },
     },
   },

@@ -2,7 +2,7 @@ import { renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { addAttachmentMock, toastErrorMock, useAuiStateMock } = vi.hoisted(() => ({
-  addAttachmentMock: vi.fn(async () => undefined),
+  addAttachmentMock: vi.fn(async (_file: unknown) => undefined),
   toastErrorMock: vi.fn(),
   useAuiStateMock: vi.fn(),
 }));
@@ -81,7 +81,7 @@ describe("useComposerAttachmentLimit", () => {
 
     expect(accepted).toBe(false);
     expect(addAttachmentMock).not.toHaveBeenCalled();
-    expect(toastErrorMock).toHaveBeenCalledWith("暂仅支持上传图片文件（png/jpg/jpeg/gif/webp）", {
+    expect(toastErrorMock).toHaveBeenCalledWith("暂仅支持上传图片文件（png/jpg/jpeg/gif/webp）或文本文件（json/md/py）", {
       duration: 5000,
     });
   });
@@ -98,7 +98,24 @@ describe("useComposerAttachmentLimit", () => {
 
     const firstCall = addAttachmentMock.mock.calls.at(0);
     expect(firstCall).toBeTruthy();
-    expect((firstCall?.[0] as File).type).toBe("image/png");
+    const firstFile = firstCall![0] as unknown as File;
+    expect(firstFile.type).toBe("image/png");
+  });
+
+  it("accepts supported text files and normalizes MIME type for adapter matching", async () => {
+    const { result } = renderHook(() => useComposerAttachmentLimit());
+
+    const accepted = await result.current.addFilesWithLimit([
+      new File(['{"a": 1}'], "data.json", { type: "application/json" }),
+    ]);
+
+    expect(accepted).toBe(true);
+    expect(addAttachmentMock).toHaveBeenCalledTimes(1);
+
+    const firstCall = addAttachmentMock.mock.calls.at(0);
+    expect(firstCall).toBeTruthy();
+    const firstFile = firstCall![0] as unknown as File;
+    expect(firstFile.type).toBe("text/json");
   });
 
   it("handles adapter errors without leaking an uncaught rejection", async () => {
@@ -110,7 +127,7 @@ describe("useComposerAttachmentLimit", () => {
       result.current.addFilesWithLimit([new File(["image"], "bad.png", { type: "image/png" })]),
     ).resolves.toBe(false);
 
-    expect(toastErrorMock).toHaveBeenCalledWith("添加附件失败：暂不支持该文件类型，请选择图片文件（png/jpg/jpeg/gif/webp）", {
+    expect(toastErrorMock).toHaveBeenCalledWith("添加附件失败：暂不支持该文件类型，请选择图片（png/jpg/jpeg/gif/webp）或文本文件（json/md/py）", {
       duration: 5000,
     });
   });

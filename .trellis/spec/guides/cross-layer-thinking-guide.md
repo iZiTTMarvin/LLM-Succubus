@@ -68,6 +68,20 @@ For each boundary:
 
 **Good**: Each layer only knows its neighbors
 
+### Mistake 4: Framework Lifecycle Mismatch (重要)
+
+**场景**: 当框架管理的资源（如依赖注入的 DB 连接）被传递给延迟执行的代码（如 async generator、回调、定时任务）时，资源可能在延迟代码执行前就已被框架清理。
+
+**真实案例**: FastAPI `StreamingResponse` + 依赖注入
+- 路由函数返回 `StreamingResponse(generate())` 后，FastAPI 认为请求处理完成，清理依赖注入的 DB 连接
+- `generate()` async generator 是**延迟执行**的，此时使用已关闭的 DB 连接 → 静默失败
+- 解决方案：延迟代码中需要的资源必须**自行管理生命周期**，不依赖框架的注入
+
+**触发信号**: 当你看到以下模式时，应该警觉：
+- 将依赖注入的资源传入闭包/generator/callback
+- 在 `StreamingResponse`/`BackgroundTask` 的 body 中使用路由级依赖
+- 任何"先返回、后执行"的延迟模式
+
 ---
 
 ## Checklist for Cross-Layer Features
@@ -77,6 +91,7 @@ Before implementation:
 - [ ] Identified all layer boundaries
 - [ ] Defined format at each boundary
 - [ ] Decided where validation happens
+- [ ] Checked resource lifecycle: any injected resource used in delayed code (generators, callbacks)?
 
 After implementation:
 - [ ] Tested with edge cases (null, empty, invalid)
