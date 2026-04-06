@@ -43,9 +43,14 @@ ehthumbs_model.db
 .cursor/
 cursor-helper/
 
+.kilocode
 #codex
 .codex/
 
+CLAUDE.md
+
+.agents
+.cursorignore
 # OpenCode
 .opencode/
 
@@ -181,4 +186,3 @@ logs/
 # Python 模板中的 `lib/` 忽略规则会误伤 `frontend/lib/`（该目录为业务源码，必须纳入版本控制）
 !frontend/lib/
 !frontend/lib/**
-
